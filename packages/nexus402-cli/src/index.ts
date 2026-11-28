@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Command } from 'commander';
-import { createNexusClient } from '@nexus402/sdk';
+import { createGaslessNexusClient, createNexusClient, DEFAULT_BUNDLER_URL } from '@nexus402/sdk';
 import { isAddress, type Hex } from 'viem';
 import { escrowAddress, EXPLORER, identityAbi, identityAddress, publicClient, reputationAbi } from './chain.js';
 import { canonicalJSON, sha256Hex } from './jcs.js';
@@ -97,7 +97,8 @@ program
   .argument('<worker-url>')
   .requiredOption('--service <name>')
   .requiredOption('--prompt <text>')
-  .action(async (workerUrl: string, options: { service: string; prompt: string }) => {
+  .option('--gasless', 'submit the escrow lock as an ERC-4337 EntryPoint v0.7 user operation')
+  .action(async (workerUrl: string, options: { service: string; prompt: string; gasless?: boolean }) => {
     const escrow = escrowAddress();
     const principal = process.env.PRINCIPAL_ADDRESS || '';
     const agentKey = process.env.ORCHESTRATOR_AGENT_PRIVATE_KEY || '';
@@ -105,13 +106,23 @@ program
     if (!isAddress(principal)) throw new Error('PRINCIPAL_ADDRESS is unset');
     if (!/^0x[0-9a-fA-F]{64}$/.test(agentKey)) throw new Error('ORCHESTRATOR_AGENT_PRIVATE_KEY is unset');
     const max = maxPerTask();
-    const client = createNexusClient({
-      rpcUrl: process.env.AEVUM_RPC_URL || 'https://rpc-test.qday.info',
-      escrowAddress: escrow,
-      principalAddress: principal,
-      agentPrivateKey: agentKey as Hex,
-      maxPerTaskAmount: max,
-    });
+    const rpcUrl = process.env.AEVUM_RPC_URL || 'https://rpc-test.qday.info';
+    const client = options.gasless
+      ? createGaslessNexusClient({
+          rpcUrl,
+          bundlerUrl: process.env.AEVUM_BUNDLER_URL || DEFAULT_BUNDLER_URL,
+          escrowAddress: escrow,
+          principalAddress: principal,
+          agentPrivateKey: agentKey as Hex,
+          maxPerTaskAmount: max,
+        })
+      : createNexusClient({
+          rpcUrl,
+          escrowAddress: escrow,
+          principalAddress: principal,
+          agentPrivateKey: agentKey as Hex,
+          maxPerTaskAmount: max,
+        });
     const paid = await client.fetch402(`${trim(workerUrl)}/api/v1/compute`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

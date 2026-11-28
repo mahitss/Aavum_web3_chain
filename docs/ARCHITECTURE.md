@@ -106,3 +106,11 @@ Inside Compose, the orchestrator calls `http://agent-worker:8080`. The browser c
 `GET /api/events` is a Server-Sent Events response. Each `data:` line is one task JSON object. The orchestrator publishes `402_CHALLENGED`, `ESCROW_LOCKED`, `SETTLED`, and `FAILED`. The command center opens that stream, reconnects after a drop, and increments the mesh burst when the status is `ESCROW_LOCKED` or `SETTLED`.
 
 Lock transactions share one agent key. `PendingNonceAt` and `SendTransaction` run under `sendMu` so the four worker goroutines do not reuse a nonce. Receipt polling retries a non-`NotFound` RPC error three times with exponential backoff.
+
+## 6. Optional ERC-4337 gasless lock
+
+The default client is `createNexusClient`. It sends `lockTaskEscrow` from the agent EOA, so that key needs tQDAY for gas. Settlement is one transaction and does not depend on a bundler.
+
+`createGaslessNexusClient` and `nexus402 pay --gasless` are opt-in. They wrap `lockTaskEscrow` or `openSessionTab` in `execute(escrow, 0, calldata)` and submit an ERC-4337 EntryPoint v0.7 user operation to `https://bundler.qday.info` (override with `AEVUM_BUNDLER_URL`). On 29 Nov 2026 that bundler answered `eth_supportedEntryPoints` with `0x0000000071727De22E5E9d8BAf0edAc6f37da032`, and `eth_getCode` for that address on `https://rpc-test.qday.info` was not empty.
+
+The agent key signs the user operation. It does not pay the inclusion gas. The extra cost is bundler simulation plus `eth_getUserOperationReceipt` before the worker retry. The sender has to be a contract account that accepts that signature. An ordinary funded EOA is still the path that can lock today, because EntryPoint will reject a sender that is not a deployed account. `--gasless` does not change the escrow rules or the x402 headers.

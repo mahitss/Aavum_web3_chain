@@ -1,0 +1,17 @@
+name: daily-digest
+
+on:
+  schedule:
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write the judging-window digest
+        env:
+          LIVE_ORCHESTRATOR_URL: ${{ vars.LIVE_ORCHESTRATOR_URL }}
+          LIVE_WORKER_URL: ${{ vars.LIVE_WORKER_URL }}
+        run: python3 scripts/daily-digest.py

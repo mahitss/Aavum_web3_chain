@@ -14,6 +14,7 @@ use thiserror::Error;
 use alloy::providers::Provider;
 
 use crate::protocol::{CHAIN_ID, DEFAULT_TUSD8_ADDRESS};
+use crate::rpc_failover::FailoverTransport;
 
 sol! {
     #[sol(rpc)]
@@ -89,13 +90,13 @@ sol! {
     }
 }
 
-type HttpTransport = alloy::transports::http::ReqwestTransport;
+type RpcTransport = FailoverTransport;
 type AevumFiller = JoinFill<
     JoinFill<JoinFill<JoinFill<Identity, GasFiller>, NonceFiller>, ChainIdFiller>,
     WalletFiller<EthereumWallet>,
 >;
 type AevumProvider =
-    FillProvider<AevumFiller, RootProvider<HttpTransport>, HttpTransport, Ethereum>;
+    FillProvider<AevumFiller, RootProvider<RpcTransport>, RpcTransport, Ethereum>;
 
 #[derive(Clone, Debug)]
 pub struct LoadedTab {
@@ -127,12 +128,13 @@ pub struct BlockchainClient {
     signer: PrivateKeySigner,
     worker_address: Address,
     escrow_address: Address,
-    contract: INexusEscrow::INexusEscrowInstance<HttpTransport, AevumProvider>,
+    contract: INexusEscrow::INexusEscrowInstance<RpcTransport, AevumProvider>,
 }
 
 impl BlockchainClient {
     pub fn new(
         rpc_url: &str,
+        fallback_url: Option<&str>,
         private_key_hex: &str,
         escrow_address_hex: &str,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -141,11 +143,14 @@ impl BlockchainClient {
         let worker_address = signer.address();
         let escrow_address = Address::from_str(escrow_address_hex)?;
         let wallet = EthereumWallet::from(signer.clone());
-        let url = rpc_url.parse()?;
+        let primary: reqwest::Url = rpc_url.parse()?;
+        let fallback = fallback_url.map(reqwest::Url::parse).transpose()?;
+        let transport = FailoverTransport::new(primary, fallback, std::time::Duration::from_secs(12));
+        let rpc = alloy::rpc::client::ClientBuilder::default().transport(transport, false);
         let provider = ProviderBuilder::new()
             .with_recommended_fillers()
             .wallet(wallet)
-            .on_http(url);
+            .on_client(rpc);
 
         Ok(Self {
             signer,

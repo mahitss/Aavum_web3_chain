@@ -1,0 +1,92 @@
+name: security-sbom
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Rust advisory audit
+        working-directory: agent-worker
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+      - name: Go vulnerability check
+        working-directory: agent-orchestrator
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+      - name: Node production audit
+        run: |
+          set -eu
+          for dir in frontend packages/nexus402-sdk packages/nexus402-mcp packages/nexus402-cli; do
+            echo "npm audit $dir"
+            npm audit --omit=dev --audit-level=high --prefix "$dir"
+          done
+
+      - name: Solidity analysis
+        run: |
+          pip install slither-analyzer
+          curl -L https://foundry.paradigm.xyz | bash
+          export PATH="$PATH:$HOME/.foundry/bin"
+          foundryup
+          cd contracts
+          slither src --sarif ../slither.sarif --exclude-dependencies --fail-high
+
+      - name: Upload SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: slither.sarif
+        continue-on-error: true
+
+      - name: Upload SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slither-sarif
+          path: slither.sarif
+          if-no-files-found: warn
+
+      - name: CycloneDX SBOM
+        run: |
+          set -eu
+          mkdir -p sbom
+          go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@latest
+          (cd agent-orchestrator && cyclonedx-gomod mod -json -output ../sbom/go.cdx.json)
+          cargo install cargo-cyclonedx --locked
+          (cd agent-worker && cargo cyclonedx --format json)
+          if [ -f agent-worker/bom.json ]; then mv agent-worker/bom.json sbom/rust.cdx.json; else mv agent-worker/*.cdx.json sbom/rust.cdx.json; fi
+          for dir in frontend packages/nexus402-sdk packages/nexus402-mcp packages/nexus402-cli; do
+            name="$(basename "$dir")"
+            (cd "$dir" && npx --yes @cyclonedx/cyclonedx-npm@1 --output-file node.cdx.json --package-lock-only --omit dev --spec-version 1.5)
+            mv "$dir/node.cdx.json" "sbom/node-${name}.cdx.json"
+          done
+          python3 scripts/merge-cyclonedx.py sbom/*.cdx.json > nexus402-sbom.cdx.json
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus402-sbom
+          path: nexus402-sbom.cdx.json

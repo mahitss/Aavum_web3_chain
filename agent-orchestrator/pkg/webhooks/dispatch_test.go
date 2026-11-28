@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,13 +27,16 @@ func TestRejectsLoopbackUnlessAllowed(t *testing.T) {
 
 func TestDispatchSignsCanonicalPayload(t *testing.T) {
 	var hits atomic.Int32
+	var mu sync.Mutex
 	var gotSignature, gotBody string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		gotSignature = r.Header.Get("X-Nexus402-Signature")
+		signature := r.Header.Get("X-Nexus402-Signature")
 		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		gotSignature = signature
 		gotBody = string(body)
-		if hits.Load() == 1 {
+		mu.Unlock()
+		if hits.Add(1) == 1 {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
@@ -59,13 +63,17 @@ func TestDispatchSignsCanonicalPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotBody != canonical {
-		t.Fatalf("body = %s", gotBody)
+	mu.Lock()
+	bodySeen := gotBody
+	signatureSeen := gotSignature
+	mu.Unlock()
+	if bodySeen != canonical {
+		t.Fatalf("body = %s", bodySeen)
 	}
 	mac := hmac.New(sha256.New, []byte("test-secret"))
 	_, _ = mac.Write([]byte(canonical))
 	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-	if gotSignature != want {
-		t.Fatalf("signature = %s", gotSignature)
+	if signatureSeen != want {
+		t.Fatalf("signature = %s", signatureSeen)
 	}
 }

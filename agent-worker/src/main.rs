@@ -2,6 +2,7 @@ mod blockchain;
 mod compute;
 mod facilitator;
 mod protocol;
+mod rpc_failover;
 mod subcontract;
 mod voucher;
 
@@ -63,6 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let rpc_url = std::env::var("AEVUM_RPC_URL").unwrap_or_else(|_| DEFAULT_RPC_URL.to_string());
+    let rpc_fallback = std::env::var("AEVUM_RPC_FALLBACK_URL").ok().filter(|value| !value.is_empty());
     let private_key =
         std::env::var("WORKER_PRIVATE_KEY").expect("WORKER_PRIVATE_KEY must be provided");
     let escrow_address =
@@ -74,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .expect("Valid WORKER_PORT required");
 
     info!("Initializing Nexus402 Rust Worker Node...");
-    let blockchain = BlockchainClient::new(&rpc_url, &private_key, &escrow_address)?;
+    let blockchain = BlockchainClient::new(&rpc_url, rpc_fallback.as_deref(), &private_key, &escrow_address)?;
     info!("Worker Address: {}", blockchain.worker_address());
     info!("Target Escrow Contract: {}", blockchain.escrow_address());
 

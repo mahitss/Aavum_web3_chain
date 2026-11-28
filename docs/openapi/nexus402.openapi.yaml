@@ -1,0 +1,822 @@
+openapi: 3.1.0
+security: []
+info:
+  title: Nexus402
+  version: 1.0.0
+  summary: HTTP API for the worker, facilitator, and orchestrator on QDay Aevum Testnet.
+  description: |
+    Chain id 44005. Settlement token tUSD8 is 0x456569838f1d43009A91ebA4263147Afd7233483.
+    x402 V2 headers are standard Base64 of JSON. This document describes the routes in this repository.
+    It does not assert that a public Render host is deployed.
+servers:
+  - url: http://127.0.0.1:8080
+    description: agent-worker
+  - url: http://127.0.0.1:8081
+    description: agent-orchestrator
+  - url: http://127.0.0.1:8082
+    description: agent-facilitator
+tags:
+  - name: worker
+    description: agent-worker on port 8080
+  - name: facilitator
+    description: agent-facilitator on port 8082
+  - name: orchestrator
+    description: agent-orchestrator on port 8081
+paths:
+  /.well-known/nexus402.json:
+    get:
+      tags: [worker]
+      operationId: getWorkerCatalog
+      servers:
+        - url: http://127.0.0.1:8080
+      summary: Worker service catalog
+      responses:
+        "200":
+          description: Catalog for this worker process
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkerCatalog"
+  /api/v1/compute:
+    post:
+      tags: [worker]
+      operationId: compute
+      servers:
+        - url: http://127.0.0.1:8080
+      summary: Request compute, or retry with a payment signature
+      parameters:
+        - $ref: "#/components/parameters/PaymentSignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ComputeRequest"
+      responses:
+        "200":
+          description: Compute finished and the escrow was settled or a voucher was recorded
+          headers:
+            PAYMENT-RESPONSE:
+              description: On the wire this header is standard Base64. The schema is the decoded JSON.
+              content:
+                application/json:
+                  schema:
+                    $ref: "#/components/schemas/PaymentResponse"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComputeResponse"
+        "402":
+          description: Payment required. Decode the PAYMENT-REQUIRED header as Base64 JSON.
+          headers:
+            PAYMENT-REQUIRED:
+              description: On the wire this header is standard Base64. The schema is the decoded JSON.
+              content:
+                application/json:
+                  schema:
+                    $ref: "#/components/schemas/PaymentRequiredEnvelope"
+            X-Payment-Protocol:
+              schema:
+                type: string
+                const: Nexus402-v1
+            X-Payment-Token:
+              schema:
+                type: string
+            X-Payment-Amount:
+              schema:
+                type: string
+            X-Payment-Receiver:
+              schema:
+                type: string
+            X-Task-Hash:
+              schema:
+                type: string
+            X-Task-Timeout-Blocks:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentRequiredBody"
+        "400":
+          description: The request body or payment signature was rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+  /api/v1/tabs/{tabId}/settle:
+    post:
+      tags: [worker]
+      operationId: settleTab
+      servers:
+        - url: http://127.0.0.1:8080
+      summary: Settle a voucher tab
+      parameters:
+        - name: tabId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Tab settled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  settled:
+                    type: boolean
+                    const: true
+                  txHash:
+                    type: string
+                  explorerUrl:
+                    type: string
+                required: [settled, txHash, explorerUrl]
+        "400":
+          description: tabId is not a 32-byte hex word
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "502":
+          description: The chain call failed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  settled:
+                    type: boolean
+                  error:
+                    type: string
+  /health:
+    get:
+      tags: [worker, orchestrator]
+      operationId: health
+      summary: Process health
+      description: |
+        The worker and the orchestrator both serve this path. Worker JSON uses `worker`.
+        Orchestrator JSON uses `agent`. Pick the matching server.
+      responses:
+        "200":
+          description: The process is serving
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  worker:
+                    type: string
+                  agent:
+                    type: string
+                  network:
+                    type: string
+                required: [status, network]
+  /metrics:
+    get:
+      tags: [worker, orchestrator]
+      operationId: metrics
+      summary: Prometheus text metrics
+      responses:
+        "200":
+          description: Text exposition
+          content:
+            text/plain:
+              schema:
+                type: string
+  /facilitator/supported:
+    get:
+      tags: [facilitator]
+      operationId: facilitatorSupported
+      servers:
+        - url: http://127.0.0.1:8082
+      summary: Networks and assets the facilitator can check
+      responses:
+        "200":
+          description: Support list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  networks:
+                    type: array
+                    items:
+                      type: string
+                  assets:
+                    type: array
+                    items:
+                      type: string
+                  schemes:
+                    type: array
+                    items:
+                      type: string
+                  chainId:
+                    type: integer
+                required: [networks, assets, schemes, chainId]
+  /facilitator/verify:
+    post:
+      tags: [facilitator]
+      operationId: facilitatorVerify
+      servers:
+        - url: http://127.0.0.1:8082
+      summary: Check a payment signature against the escrow task
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyRequest"
+      responses:
+        "200":
+          description: The task was read and evaluated. isValid may be false.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyResult"
+        "400":
+          description: The body or task id could not be parsed. isValid is false.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyResult"
+        "502":
+          description: The chain read failed. isValid is false.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyResult"
+        "503":
+          description: The chain client is unset. isValid is false.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyResult"
+  /facilitator/settle:
+    post:
+      tags: [facilitator]
+      operationId: facilitatorSettle
+      servers:
+        - url: http://127.0.0.1:8082
+      summary: Submit the worker proof through the facilitator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                taskId:
+                  type: string
+                actualAmount:
+                  type: string
+                resultHash:
+                  type: string
+                workerSignature:
+                  type: string
+              required: [taskId, resultHash, workerSignature]
+      responses:
+        "200":
+          description: Settlement transaction was sent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettleResult"
+        "400":
+          description: The body was rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettleResult"
+        "502":
+          description: The chain transaction failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettleResult"
+        "503":
+          description: The facilitator has no gas key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettleResult"
+  /api/jobs:
+    get:
+      tags: [orchestrator]
+      operationId: listJobs
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: Recent in-memory jobs
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Newest jobs, capped by the 500-item ring
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TaskJob"
+    post:
+      tags: [orchestrator]
+      operationId: createJob
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: Queue one paid task
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TaskRequest"
+      responses:
+        "202":
+          description: Job accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskJob"
+        "400":
+          description: prompt is missing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "503":
+          description: The orchestrator is shutting down
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+  /api/scenarios/run:
+    post:
+      tags: [orchestrator]
+      operationId: runScenario
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: Start a named demo scenario
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scenario:
+                  type: string
+                  enum:
+                    - happy_path
+                    - velocity_attack
+                    - kill_switch_test
+                    - worker_timeout_refund
+                    - metered_batch
+                    - multi_hop_swarm
+                    - voucher_burst
+                    - evaluator_dispute_slash
+                prompt:
+                  type: string
+                target:
+                  type: string
+              required: [scenario]
+      responses:
+        "202":
+          description: Scenario accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scenario:
+                    type: string
+                  job_id:
+                    type: string
+                  status:
+                    type: string
+        "400":
+          description: Unknown scenario name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+  /api/events:
+    get:
+      tags: [orchestrator]
+      operationId: jobEvents
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: Server-sent job events
+      responses:
+        "200":
+          description: text/event-stream. Each data line is one TaskJob JSON object.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+  /api/ledger/onchain:
+    get:
+      tags: [orchestrator]
+      operationId: onchainLedger
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: Indexed escrow events held in memory
+      responses:
+        "200":
+          description: Event list. TaskRejected is not indexed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        event:
+                          type: string
+                        timestamp:
+                          type: integer
+                required: [events]
+  /api/ledger/export:
+    get:
+      tags: [orchestrator]
+      operationId: exportLedger
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: Export the ledger as JSON or CSV
+      parameters:
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [json, csv]
+            default: json
+      responses:
+        "200":
+          description: JSON array, or a CSV file when format=csv
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LedgerRow"
+            text/csv:
+              schema:
+                type: string
+        "400":
+          description: format is not json or csv
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+  /api/receipts/{taskId}:
+    get:
+      tags: [orchestrator]
+      operationId: getReceipt
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: RFC 8785 receipt for one task
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Receipt document still in the 500-item cache
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReceiptDocument"
+        "404":
+          description: No receipt for that task id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+  /api/sandbox/status:
+    get:
+      tags: [orchestrator]
+      operationId: sandboxStatus
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: Sandbox quota, balances, and session flag
+      responses:
+        "200":
+          description: Status. Session expiry is not included.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sandboxEnabled:
+                    type: boolean
+                  remainingIpQuota:
+                    type: integer
+                  principalTusd8Balance:
+                    type: string
+                  agentGasBalance:
+                    type: string
+                  sessionActive:
+                    type: boolean
+                  rpcError:
+                    type: string
+                required: [sandboxEnabled, remainingIpQuota, principalTusd8Balance, agentGasBalance, sessionActive]
+  /api/webhooks/register:
+    post:
+      tags: [orchestrator]
+      operationId: registerWebhook
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: Register an HMAC webhook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                url:
+                  type: string
+                secret:
+                  type: string
+                events:
+                  type: array
+                  items:
+                    type: string
+              required: [url, secret]
+      responses:
+        "201":
+          description: Registered
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  registered:
+                    type: boolean
+                  events:
+                    type: array
+                    items:
+                      type: string
+        "400":
+          description: URL or event list was rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+components:
+  parameters:
+    PaymentSignature:
+      name: PAYMENT-SIGNATURE
+      in: header
+      required: false
+      description: |
+        Base64 JSON. Fields used by the worker include taskId, lockTxHash, agentKey, principal, scheme,
+        tabId, cumulativeAmount, nonce, validBefore, and agentSignature. Omit the header to receive HTTP 402.
+      schema:
+        type: string
+        contentEncoding: base64
+  schemas:
+    WorkerCatalog:
+      type: object
+      properties:
+        worker:
+          type: string
+        network:
+          type: string
+          const: eip155:44005
+        protocol:
+          type: string
+        schemes:
+          type: array
+          items:
+            type: string
+        services:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+      required: [worker, network, protocol, schemes, services]
+    ComputeRequest:
+      type: object
+      properties:
+        prompt:
+          type: string
+        service:
+          type: string
+        task_type:
+          type: string
+        scheme:
+          type: string
+        batch:
+          type: array
+          items:
+            type: string
+        simulate_timeout:
+          type: boolean
+        simulate_garbage:
+          type: boolean
+      required: [prompt]
+    ComputeResponse:
+      type: object
+      properties:
+        status:
+          type: string
+        result:
+          type: string
+        task_id:
+          type: string
+        task_hash:
+          type: string
+        result_hash:
+          type: string
+        claim_tx_hash:
+          type: string
+      required: [status, result, task_id, task_hash, result_hash, claim_tx_hash]
+    PaymentRequiredBody:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+        required_amount:
+          type: integer
+        token:
+          type: string
+        task_hash:
+          type: string
+      required: [error, message, required_amount, token, task_hash]
+    PaymentRequiredEnvelope:
+      type: object
+      description: JSON inside the PAYMENT-REQUIRED header after Base64 decoding.
+      properties:
+        x402Version:
+          type: integer
+          const: 2
+        accepts:
+          type: array
+          items:
+            $ref: "#/components/schemas/PaymentRequiredOffer"
+      required: [x402Version, accepts]
+    PaymentRequiredOffer:
+      type: object
+      properties:
+        scheme:
+          type: string
+        network:
+          type: string
+          const: eip155:44005
+        asset:
+          type: string
+        amount:
+          type: string
+        payTo:
+          type: string
+        taskHash:
+          type: string
+        timeoutBlocks:
+          type: integer
+      required: [scheme, network, asset, amount, payTo, taskHash, timeoutBlocks]
+    PaymentResponse:
+      type: object
+      description: JSON inside the PAYMENT-RESPONSE header after Base64 decoding.
+      properties:
+        x402Version:
+          type: integer
+          const: 2
+        status:
+          type: string
+        claimTxHash:
+          type: string
+        resultHash:
+          type: string
+        explorerUrl:
+          type: string
+        actualAmount:
+          type: string
+        refundedChange:
+          type: string
+      required: [x402Version, status, claimTxHash, resultHash, explorerUrl]
+    VerifyRequest:
+      type: object
+      properties:
+        paymentSignature:
+          type: object
+          properties:
+            taskId:
+              type: string
+          required: [taskId]
+        paymentRequired:
+          $ref: "#/components/schemas/PaymentRequiredOffer"
+      required: [paymentSignature, paymentRequired]
+    VerifyResult:
+      type: object
+      properties:
+        isValid:
+          type: boolean
+        taskId:
+          type: string
+        reason:
+          type: string
+        error:
+          type: string
+      required: [isValid]
+    SettleResult:
+      type: object
+      properties:
+        settled:
+          type: boolean
+        txHash:
+          type: string
+        explorerUrl:
+          type: string
+        error:
+          type: string
+      required: [settled]
+    TaskRequest:
+      type: object
+      properties:
+        prompt:
+          type: string
+        task_type:
+          type: string
+        service:
+          type: string
+        scheme:
+          type: string
+        evaluator:
+          type: boolean
+      required: [prompt]
+    TaskJob:
+      type: object
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+        prompt:
+          type: string
+        status:
+          type: string
+        service:
+          type: string
+        scheme:
+          type: string
+        created_at:
+          type: string
+        settled_at:
+          type: string
+    LedgerRow:
+      type: object
+      properties:
+        timestamp:
+          type: string
+        event_type:
+          type: string
+        task_id:
+          type: string
+        tx_hash:
+          type: string
+        explorer_url:
+          type: string
+        gross_tusd8:
+          type: string
+        net_tusd8:
+          type: string
+        refunded_tusd8:
+          type: string
+    ReceiptDocument:
+      type: object
+      properties:
+        taskId:
+          type: string
+        canonical:
+          type: string
+        digest:
+          type: string
+        receipt:
+          type: object
+          additionalProperties: true
+        lockTx:
+          type: string
+        settleTx:
+          type: string
+        refundTx:
+          type: string
+      required: [taskId, canonical, digest, receipt]
+    ErrorBody:
+      type: object
+      properties:
+        error:
+          type: string
+      required: [error]

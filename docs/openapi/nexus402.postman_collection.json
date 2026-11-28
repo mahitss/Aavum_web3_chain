@@ -1,0 +1,105 @@
+{
+  "info": {
+    "name": "Nexus402",
+    "description": "Worker, facilitator, and orchestrator routes. Default hosts are local. Replace the variables when a public URL exists.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "LIVE_ORCHESTRATOR_URL", "value": "http://127.0.0.1:8081" },
+    { "key": "LIVE_WORKER_URL", "value": "http://127.0.0.1:8080" },
+    { "key": "LIVE_FACILITATOR_URL", "value": "http://127.0.0.1:8082" }
+  ],
+  "item": [
+    {
+      "name": "Worker",
+      "item": [
+        { "name": "Catalog", "request": { "method": "GET", "url": "{{LIVE_WORKER_URL}}/.well-known/nexus402.json" } },
+        { "name": "Health", "request": { "method": "GET", "url": "{{LIVE_WORKER_URL}}/health" } },
+        { "name": "Metrics", "request": { "method": "GET", "url": "{{LIVE_WORKER_URL}}/metrics" } },
+        {
+          "name": "Compute unpaid",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "content-type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"prompt\": \"Explain a capped session key.\",\n  \"service\": \"ai_synthesis\"\n}" },
+            "url": "{{LIVE_WORKER_URL}}/api/v1/compute"
+          }
+        },
+        {
+          "name": "Settle tab",
+          "request": { "method": "POST", "url": "{{LIVE_WORKER_URL}}/api/v1/tabs/{{tabId}}/settle" }
+        }
+      ]
+    },
+    {
+      "name": "Facilitator",
+      "item": [
+        { "name": "Supported", "request": { "method": "GET", "url": "{{LIVE_FACILITATOR_URL}}/facilitator/supported" } },
+        {
+          "name": "Verify",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "content-type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentSignature\": { \"taskId\": \"0x11\" },\n  \"paymentRequired\": {\n    \"scheme\": \"exact\",\n    \"network\": \"eip155:44005\",\n    \"asset\": \"0x456569838f1d43009A91ebA4263147Afd7233483\",\n    \"amount\": \"150000\",\n    \"payTo\": \"0x0000000000000000000000000000000000000001\",\n    \"taskHash\": \"0x1111111111111111111111111111111111111111111111111111111111111111\",\n    \"timeoutBlocks\": 50\n  }\n}"
+            },
+            "url": "{{LIVE_FACILITATOR_URL}}/facilitator/verify"
+          }
+        },
+        {
+          "name": "Settle",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "content-type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"taskId\": \"0x11\",\n  \"resultHash\": \"0x22\",\n  \"workerSignature\": \"0x00\"\n}"
+            },
+            "url": "{{LIVE_FACILITATOR_URL}}/facilitator/settle"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Orchestrator",
+      "item": [
+        { "name": "OpenAPI", "request": { "method": "GET", "url": "{{LIVE_ORCHESTRATOR_URL}}/openapi.yaml" } },
+        { "name": "Docs", "request": { "method": "GET", "url": "{{LIVE_ORCHESTRATOR_URL}}/docs" } },
+        { "name": "List jobs", "request": { "method": "GET", "url": "{{LIVE_ORCHESTRATOR_URL}}/api/jobs?limit=20" } },
+        {
+          "name": "Create job",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "content-type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"prompt\": \"Explain a capped session key.\",\n  \"service\": \"ai_synthesis\"\n}" },
+            "url": "{{LIVE_ORCHESTRATOR_URL}}/api/jobs"
+          }
+        },
+        {
+          "name": "Run scenario",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "content-type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"scenario\": \"happy_path\"\n}" },
+            "url": "{{LIVE_ORCHESTRATOR_URL}}/api/scenarios/run"
+          }
+        },
+        { "name": "Events", "request": { "method": "GET", "url": "{{LIVE_ORCHESTRATOR_URL}}/api/events" } },
+        { "name": "On-chain ledger", "request": { "method": "GET", "url": "{{LIVE_ORCHESTRATOR_URL}}/api/ledger/onchain" } },
+        { "name": "Export ledger", "request": { "method": "GET", "url": "{{LIVE_ORCHESTRATOR_URL}}/api/ledger/export?format=json" } },
+        { "name": "Receipt", "request": { "method": "GET", "url": "{{LIVE_ORCHESTRATOR_URL}}/api/receipts/{{taskId}}" } },
+        { "name": "Sandbox status", "request": { "method": "GET", "url": "{{LIVE_ORCHESTRATOR_URL}}/api/sandbox/status" } },
+        {
+          "name": "Register webhook",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "content-type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"url\": \"https://example.com/hook\",\n  \"secret\": \"replace-me\",\n  \"events\": [\"SETTLED\"]\n}" },
+            "url": "{{LIVE_ORCHESTRATOR_URL}}/api/webhooks/register"
+          }
+        }
+      ]
+    }
+  ]
+}

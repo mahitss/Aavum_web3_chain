@@ -195,6 +195,26 @@ func (s *Server) storeReceipt(doc x402.ReceiptDocument) {
 		s.receipts = map[string]x402.ReceiptDocument{}
 	}
 	s.receipts[strings.ToLower(doc.TaskID)] = doc
+	s.keepReceipt(strings.ToLower(doc.TaskID))
+}
+
+func (s *Server) keepReceipt(id string) {
+	const maxReceipts = 500
+	fresh := true
+	for _, existing := range s.receiptOrder {
+		if existing == id {
+			fresh = false
+			break
+		}
+	}
+	if fresh {
+		s.receiptOrder = append(s.receiptOrder, id)
+	}
+	for len(s.receipts) > maxReceipts && len(s.receiptOrder) > 0 {
+		drop := s.receiptOrder[0]
+		s.receiptOrder = s.receiptOrder[1:]
+		delete(s.receipts, drop)
+	}
 }
 
 func challengeTaskHash(ctx context.Context, workerURL, prompt string) ([32]byte, error) {

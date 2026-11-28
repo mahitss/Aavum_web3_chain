@@ -50,6 +50,7 @@ type Server struct {
 	directory      *discovery.Directory
 	chainLedger    []aevum.ChainLedgerEntry
 	receipts       map[string]x402.ReceiptDocument
+	receiptOrder   []string
 	receiptMu      sync.RWMutex
 	webhooks       *webhooks.Registry
 }
@@ -58,6 +59,7 @@ func main() {
 	_ = godotenv.Load()
 
 	rpcURL := getEnv("AEVUM_RPC_URL", "https://rpc-test.qday.info")
+	rpcFallback := os.Getenv("AEVUM_RPC_FALLBACK_URL")
 	privKey := os.Getenv("ORCHESTRATOR_AGENT_PRIVATE_KEY")
 	if privKey == "" {
 		log.Fatal("ORCHESTRATOR_AGENT_PRIVATE_KEY environment variable required")
@@ -77,7 +79,7 @@ func main() {
 	hourlyLimit := envInt("HOURLY_LIMIT", 10_000_000)
 
 	log.Println("Initializing Nexus402 Go Orchestrator Client...")
-	aevumClient, err := aevum.NewClient(rpcURL, privKey, escrowAddr, principalAddr, 44005)
+	aevumClient, err := aevum.NewClient(rpcURL, rpcFallback, privKey, escrowAddr, principalAddr, 44005)
 	if err != nil {
 		log.Fatalf("Failed to initialize Aevum client: %v", err)
 	}
@@ -137,6 +139,7 @@ func main() {
 	}))
 
 	publicGate := sandbox.Gate(server.sandboxEnabled, server.sandboxLimit)
+	registerDocs(router)
 	router.GET("/health", server.handleHealth)
 	router.GET("/metrics", server.handleMetrics)
 	router.GET("/api/telemetry", server.handleTelemetry)
@@ -296,7 +299,7 @@ func (s *Server) handleCreateJob(c *gin.Context) {
 	}
 
 	s.jobsMu.Lock()
-	s.jobsHistory = append(s.jobsHistory, job)
+	s.pushJobLocked(job)
 	s.jobsMu.Unlock()
 
 	s.acceptMu.Lock()
@@ -387,9 +390,17 @@ func hexTask(value string) ([32]byte, error) {
 
 func (s *Server) remember(job *types.TaskJob) {
 	s.jobsMu.Lock()
-	s.jobsHistory = append(s.jobsHistory, job)
+	s.pushJobLocked(job)
 	s.jobsMu.Unlock()
 	s.publishJob(job)
+}
+
+func (s *Server) pushJobLocked(job *types.TaskJob) {
+	const maxJobs = 500
+	s.jobsHistory = append(s.jobsHistory, job)
+	if extra := len(s.jobsHistory) - maxJobs; extra > 0 {
+		s.jobsHistory = append([]*types.TaskJob(nil), s.jobsHistory[extra:]...)
+	}
 }
 
 func (s *Server) runDirect(job *types.TaskJob) {
@@ -554,7 +565,7 @@ func (s *Server) queueJob(prompt string, service string, bypass bool, simulate b
 
 func (s *Server) enqueue(job *types.TaskJob) {
 	s.jobsMu.Lock()
-	s.jobsHistory = append(s.jobsHistory, job)
+	s.pushJobLocked(job)
 	s.jobsMu.Unlock()
 	s.acceptMu.Lock()
 	select {

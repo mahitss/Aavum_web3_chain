@@ -56,8 +56,8 @@ type Client struct {
 	sendMu        sync.Mutex
 }
 
-func NewClient(rpcURL string, privateKeyHex string, escrowAddrHex string, principalAddrHex string, chainID int64) (*Client, error) {
-	ec, err := ethclient.Dial(rpcURL)
+func NewClient(rpcURL string, fallbackURL string, privateKeyHex string, escrowAddrHex string, principalAddrHex string, chainID int64) (*Client, error) {
+	ec, err := dialEth(rpcURL, fallbackURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to RPC: %w", err)
 	}
