@@ -1,0 +1,30 @@
+{
+  "name": "@nexus402/cli",
+  "version": "1.0.0",
+  "description": "Terminal client for inspecting and paying Nexus402 workers on QDay Aevum Testnet.",
+  "type": "module",
+  "bin": {
+    "nexus402": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@nexus402/sdk": "file:../nexus402-sdk",
+    "commander": "^12.1.0",
+    "viem": "^2.21.54"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsup": "^8.3.5",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

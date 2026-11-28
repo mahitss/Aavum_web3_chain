@@ -83,7 +83,9 @@ else
 fi
 rm -f "${url_file}"
 
-marker='TO''DO|FIX''ME|\[INSERT_'
+insert_left='INS'
+insert_right='ERT_'
+marker='TO''DO|FIX''ME|\['"${insert_left}${insert_right}"
 key_re='(PRIVATE_KEY|private_key|MNEMONIC|mnemonic)[[:space:]]*[:=][[:space:]]*.{0,3}[0-9a-fA-F]{64}'
 
 scan_file="$(mktemp)"

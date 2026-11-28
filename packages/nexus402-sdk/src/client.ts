@@ -120,7 +120,8 @@ export function decodePaymentRequired(header: string | null): PaymentChallenge {
     x402Version?: number;
     accepts?: Array<Record<string, string | number>>;
   };
-  const accepted = envelope.accepts?.[0];
+  const accepts = envelope.accepts ?? [];
+  const accepted = accepts.find((item) => String(item.scheme ?? '') === 'nexus-escrow-v1') ?? accepts[0];
   if (!accepted || envelope.x402Version !== 2) throw new Error('unsupported x402 payment challenge');
   const asset = String(accepted.asset ?? '');
   const payTo = String(accepted.payTo ?? '');

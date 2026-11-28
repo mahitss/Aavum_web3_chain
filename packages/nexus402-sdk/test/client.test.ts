@@ -25,6 +25,21 @@ function challenge(amount = '150000'): PaymentChallenge {
   );
 }
 
+it('pays the nexus-escrow-v1 accept when exact is listed first', () => {
+  const decoded = decodePaymentRequired(
+    Buffer.from(
+      JSON.stringify({
+        x402Version: 2,
+        accepts: [
+          { scheme: 'exact', network: 'eip155:44005', asset: TUSD8_ADDRESS, amount: '150000', payTo, taskHash, timeoutBlocks: 5 },
+          { scheme: 'nexus-escrow-v1', network: 'eip155:44005', asset: TUSD8_ADDRESS, amount: '150000', payTo, taskHash, timeoutBlocks: 5 },
+        ],
+      }),
+    ).toString('base64'),
+  );
+  expect(decoded.scheme).toBe('nexus-escrow-v1');
+});
+
 describe('fetch402', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
