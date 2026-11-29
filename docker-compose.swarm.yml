@@ -1,0 +1,162 @@
+# Local multi-agent devnet. Anvil chain id 44005, two priced workers, orchestrator, facilitator, and frontend.
+# Optional fork: ANVIL_FORK_URL=https://rpc-test.qday.info docker compose -f docker-compose.swarm.yml up --build
+services:
+  anvil-aevum:
+    image: ghcr.io/foundry-rs/foundry:stable
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        if [ -n "$$ANVIL_FORK_URL" ]; then
+          exec anvil --host 0.0.0.0 --port 8545 --chain-id 44005 --fork-url "$$ANVIL_FORK_URL"
+        fi
+        exec anvil --host 0.0.0.0 --port 8545 --chain-id 44005
+    environment:
+      ANVIL_FORK_URL: ${ANVIL_FORK_URL:-}
+    ports:
+      - "8545:8545"
+    healthcheck:
+      test: ["CMD", "cast", "block-number", "--rpc-url", "http://127.0.0.1:8545"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 2s
+
+  devnet-bootstrap:
+    image: ghcr.io/foundry-rs/foundry:stable
+    entrypoint: ["sh", "/workspace/scripts/devnet-bootstrap.sh"]
+    environment:
+      RPC_URL: http://anvil-aevum:8545
+      DEVNET_ENV: /devnet/addresses.env
+    volumes:
+      - .:/workspace
+      - devnet:/devnet
+    depends_on:
+      anvil-aevum:
+        condition: service_healthy
+    restart: "no"
+
+  agent-worker-alpha:
+    image: nexus402-agent-worker:devnet
+    build:
+      context: ./agent-worker
+    entrypoint: ["sh", "/scripts/devnet-exec.sh"]
+    command: ["agent-worker"]
+    environment:
+      NEXUS_DEVNET_ROLE: alpha
+      WORKER_PORT: "8080"
+      WORKER_PRICE_BPS: "10000"
+      AEVUM_CHAIN_ID: "44005"
+      ALLOWED_ORIGINS: http://localhost:3000
+    ports:
+      - "8080:8080"
+    volumes:
+      - devnet:/devnet:ro
+      - ./scripts/devnet-exec.sh:/scripts/devnet-exec.sh:ro
+    depends_on:
+      devnet-bootstrap:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  agent-worker-beta:
+    image: nexus402-agent-worker:devnet
+    build:
+      context: ./agent-worker
+    entrypoint: ["sh", "/scripts/devnet-exec.sh"]
+    command: ["agent-worker"]
+    environment:
+      NEXUS_DEVNET_ROLE: beta
+      WORKER_PORT: "8080"
+      WORKER_PRICE_BPS: "8800"
+      AEVUM_CHAIN_ID: "44005"
+      ALLOWED_ORIGINS: http://localhost:3000
+    ports:
+      - "8083:8080"
+    volumes:
+      - devnet:/devnet:ro
+      - ./scripts/devnet-exec.sh:/scripts/devnet-exec.sh:ro
+    depends_on:
+      devnet-bootstrap:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  agent-orchestrator:
+    build:
+      context: ./agent-orchestrator
+    entrypoint: ["sh", "/scripts/devnet-exec.sh"]
+    command: ["agent-orchestrator"]
+    environment:
+      ORCHESTRATOR_PORT: "8081"
+      AEVUM_CHAIN_ID: "44005"
+      PER_TASK_LIMIT: "1000000"
+      HOURLY_LIMIT: "10000000"
+      ALLOWED_ORIGINS: http://localhost:3000
+    ports:
+      - "8081:8081"
+    volumes:
+      - devnet:/devnet:ro
+      - ./scripts/devnet-exec.sh:/scripts/devnet-exec.sh:ro
+    depends_on:
+      agent-worker-alpha:
+        condition: service_healthy
+      agent-worker-beta:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  agent-facilitator:
+    build:
+      context: ./agent-facilitator
+    entrypoint: ["sh", "/scripts/devnet-exec.sh"]
+    command: ["agent-facilitator"]
+    environment:
+      FACILITATOR_PORT: "8082"
+    ports:
+      - "8082:8082"
+    volumes:
+      - devnet:/devnet:ro
+      - ./scripts/devnet-exec.sh:/scripts/devnet-exec.sh:ro
+    depends_on:
+      agent-worker-alpha:
+        condition: service_healthy
+      agent-worker-beta:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_NEXUS_ESCROW_ADDRESS: "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+        NEXT_PUBLIC_API_URL: http://localhost:8081
+        NEXT_PUBLIC_ORCHESTRATOR_API_URL: http://localhost:8081
+        NEXT_PUBLIC_AEVUM_RPC_URL: http://127.0.0.1:8545
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    depends_on:
+      agent-orchestrator:
+        condition: service_healthy
+
+volumes:
+  devnet:

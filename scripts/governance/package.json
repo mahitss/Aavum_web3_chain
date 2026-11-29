@@ -1,0 +1,11 @@
+{
+  "name": "nexus402-governance",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test build-safe-batch.test.ts"
+  },
+  "dependencies": {
+    "viem": "^2.21.54"
+  }
+}

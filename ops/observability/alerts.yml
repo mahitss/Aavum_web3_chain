@@ -1,0 +1,26 @@
+groups:
+  - name: nexus402
+    rules:
+      - alert: NexusLowGasRunway
+        expr: nexus402_wallet_gas_balance_tqday < 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Wallet gas runway is below 0.05 tQDAY
+          description: nexus402_wallet_gas_balance_tqday has stayed under 0.05 tQDAY for 5 minutes.
+      - alert: NexusHighRefundRate
+        expr: sum(increase(nexus402_tasks_total{status="refunded"}[15m])) / clamp_min(sum(increase(nexus402_tasks_total[15m])), 1) > 0.15
+        labels:
+          severity: warning
+        annotations:
+          summary: Refunded tasks are more than 15 percent of tasks in 15 minutes
+          description: The refunded counter is the rejected-settlement series published by /metrics. There is no separate rejected label.
+      - alert: NexusHighSettlementLatency
+        expr: nexus402_settlement_latency_ms > 8000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Settlement latency is above 8000 milliseconds
+          description: nexus402_settlement_latency_ms is the latest in-process sample, not a histogram quantile. The alert holds while that gauge stays above 8000 for 5 minutes.

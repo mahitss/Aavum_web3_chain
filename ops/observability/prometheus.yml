@@ -1,0 +1,20 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: agent-orchestrator
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - agent-orchestrator:8081
+  - job_name: agent-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - agent-worker:8080
+          - agent-worker-alpha:8080
+          - agent-worker-beta:8080

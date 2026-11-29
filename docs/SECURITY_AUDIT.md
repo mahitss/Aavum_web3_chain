@@ -76,3 +76,16 @@ A re-entrant claim sees `COMPLETED` and reverts with `TaskNotPending` even if th
 `scripts/mesh-bench.sh` dispatches 5 parallel jobs, logs lock and claim explorer links, keeps dispatching until a failure contains `ExceedsHourlyLimit`, then calls `emergencyRevokeSession` and expects the next job to fail with `SessionInactive`. That script needs a funded principal, a deployed escrow, and both agent keys. It has not been run to completion in this workspace. It is not a substitute for `forge test`.
 
 Fuzz coverage for the hourly window and the per-task ceiling is `testFuzz_LockRespectsCaps` in `contracts/test/NexusEscrow.fuzz.t.sol`. A second refund, and a refund of a `COMPLETED` task, revert with `TaskNotPending` in `test_RefundTwiceAndCompletedTaskRevert`.
+
+## Stateful invariant run
+
+`forge test --match-path test/invariants/* -vv` on 2026-11-29, Foundry against `contracts/test/invariants/NexusEscrow.invariant.t.sol`. `foundry.toml` sets `[invariant] runs = 256` and `depth = 32`.
+
+Suite result: ok. 1 passed, 0 failed. The four invariants passed together:
+
+- `invariant_SolvencyConservation`
+- `invariant_VelocityCapIntegrity`
+- `invariant_TerminalStateImmutability`
+- `invariant_PauseAndRevocationEnforcement`
+
+Foundry summary: `runs: 256, calls: 8192, reverts: 0`. Each of the 11 handler selectors was called. Handler reverts are caught inside the handler so a rejected lock does not discard the sequence; a successful lock while the org vault is paused, or while the session is inactive, increments a counter the pause invariant requires to stay at zero. No Aevum transaction was sent. This is a local Anvil-style Foundry run against `MockERC20`.

@@ -1,8 +1,9 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { explorerTx } from '@/config/chains';
 import { API_URL, WORKER_URL } from '@/lib/contracts';
+import { tusd } from '@/lib/format';
 
 const FALLBACK_SERVICES = ['web_brief', 'ai_synthesis', 'chain_audit', 'deep_due_diligence'];
 const SCHEMES = ['exact', 'upto', 'batch-settlement', 'auth-capture'] as const;
@@ -39,8 +40,35 @@ export function ProtocolPlayground({ jobs, services }: { jobs: PlaygroundJob[]; 
   const [streamText, setStreamText] = useState('');
   const [accrued, setAccrued] = useState('0.00');
   const [streamSettlement, setStreamSettlement] = useState<{ actual?: string; refund?: string; explorer?: string } | null>(null);
+  const [estimate, setEstimate] = useState<PreflightEstimate | null>(null);
+  const [estimateNote, setEstimateNote] = useState('Reading the worker quote.');
 
   const job = useMemo(() => jobs.find((item) => item.id === activeId) || null, [jobs, activeId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setEstimate(null);
+    setEstimateNote('Reading the worker quote.');
+    const callCount = scheme === 'batch-settlement' ? 4 : 1;
+    fetch(`${API_URL}/api/estimate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ service, scheme, callCount }),
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || 'Estimate was not returned');
+        setEstimate(body as PreflightEstimate);
+        setEstimateNote('');
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setEstimate(null);
+        setEstimateNote('Estimate unavailable until the orchestrator answers.');
+      });
+    return () => controller.abort();
+  }, [service, scheme]);
 
   async function run() {
     setNotice(stream ? 'Opening the metered token stream...' : rfq ? 'Requesting quotes from configured workers...' : 'Sending custom x402 request...');
@@ -187,6 +215,20 @@ export function ProtocolPlayground({ jobs, services }: { jobs: PlaygroundJob[]; 
           </table>
         </div>
       ) : null}
+      <div className="rounded-lg border border-line bg-black/30 px-3 py-2 text-sm" aria-label="Pre-Flight Estimate">
+        <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Pre-Flight Estimate</p>
+        {estimate ? (
+          <div className="mt-1 space-y-1">
+            <p>Quoted max <span className="font-medium">{tusd(estimate.quotedMaxTusd8)} tUSD8</span></p>
+            <p>Estimated gas <span className="font-medium">{estimate.estimatedGasTqday} tQDAY</span></p>
+            <p>Hourly headroom <span className="font-medium">{tusd(estimate.remainingHourlyHeadroomTusd8)} tUSD8</span></p>
+            <p className={estimate.willPassCaps ? 'text-emerald' : 'text-panic'}>{estimate.willPassCaps ? 'Within caps' : 'Would exceed caps'}</p>
+            {scheme === 'batch-settlement' ? <p>Batch gas savings {estimate.estimatedBatchGasSavingsPct}% versus {4} separate locks</p> : null}
+          </div>
+        ) : (
+          <p className="mt-1 text-slate-300">{estimateNote}</p>
+        )}
+      </div>
       <button type="button" onClick={run} className="rounded-lg bg-emerald px-3 py-2 text-sm font-medium text-canvas">Execute live request</button>
       <p className="text-sm text-slate-300">{notice}</p>
       <div>
@@ -209,6 +251,14 @@ export function ProtocolPlayground({ jobs, services }: { jobs: PlaygroundJob[]; 
     </section>
   );
 }
+
+type PreflightEstimate = {
+  quotedMaxTusd8: string;
+  estimatedGasTqday: string;
+  remainingHourlyHeadroomTusd8: string;
+  willPassCaps: boolean;
+  estimatedBatchGasSavingsPct: number;
+};
 
 type RfqBid = {
   url: string;

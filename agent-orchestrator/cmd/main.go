@@ -56,6 +56,7 @@ type Server struct {
 	receiptMu      sync.RWMutex
 	webhooks       *webhooks.Registry
 	guard          *anomaly.Guard
+	estimateStub   *estimateStub
 }
 
 func main() {
@@ -155,10 +156,12 @@ func main() {
 	router.GET("/api/ledger/export", server.handleLedgerExport)
 	router.POST("/api/webhooks/register", publicGate, server.handleRegisterWebhook)
 	router.GET("/api/receipts/:taskId", server.handleReceipt)
+	router.POST("/api/replay/verify", server.handleReplay)
 	router.GET("/api/traces/:taskId", server.handleTrace)
 	router.GET("/api/jobs", server.handleGetJobs)
 	router.POST("/api/jobs", publicGate, server.handleCreateJob)
 	router.POST("/api/rfq/route", publicGate, server.handleRFQ)
+	router.POST("/api/estimate", server.handleEstimate)
 	router.GET("/.well-known/agent.json", server.handleAgentCard)
 	router.POST("/api/scenarios/run", publicGate, server.handleScenario)
 	router.GET("/api/events", server.handleEvents)
