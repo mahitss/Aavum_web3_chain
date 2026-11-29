@@ -1,9 +1,13 @@
 mod blockchain;
 mod compute;
+mod entitlement;
 mod facilitator;
+mod idempotency;
 mod protocol;
 mod rpc_failover;
+mod stream;
 mod subcontract;
+mod trace;
 mod voucher;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
@@ -16,11 +20,11 @@ use axum::{Json, Router};
 use blockchain::BlockchainClient;
 use protocol::{
     calculate_task_hash, decode_header, encode_header, hash_bytes, meter_usage, resolve_service,
-    service_price, token_count, ComputeRequest, ComputeResponse, MeteredCall, PaymentRequired,
+    token_count, ComputeRequest, ComputeResponse, MeteredCall, PaymentRequired,
     PaymentRequiredError, PaymentResponseHeader, PaymentSignature, Provenance, X402Required,
     DEFAULT_RPC_URL, DEFAULT_TUSD8_ADDRESS, EXPLORER_TX_PREFIX, HOP_MARGIN, PAYMENT_REQUIRED,
-    PAYMENT_RESPONSE, PAYMENT_SIGNATURE, PRICE_AI_SYNTHESIS, PRICE_CHAIN_AUDIT,
-    PRICE_DEEP_DUE_DILIGENCE, PRICE_UPTO_CEILING, PRICE_WEB_BRIEF, PROTOCOL_VERSION,
+    format_tusd8, quoted_units, scale_upto, server_extensions, finalize_extensions, PAYMENT_RESPONSE, PAYMENT_SIGNATURE,
+    PRICE_DEEP_DUE_DILIGENCE, PROTOCOL_VERSION,
     TASK_TIMEOUT_BLOCKS, X_ESCROW_TASK_ID, X_ESCROW_TASK_ID_LEGACY, X_PAYMENT_AMOUNT,
     X_PAYMENT_PROTOCOL, X_PAYMENT_RECEIVER, X_PAYMENT_TOKEN, X_TASK_HASH, X_TASK_TIMEOUT_BLOCKS,
 };
@@ -48,6 +52,7 @@ pub struct AppState {
     hits: Mutex<HashMap<String, Vec<Instant>>>,
     counters: Counters,
     pub tabs: voucher::TabBook,
+    pub replays: idempotency::Store,
 }
 
 static REQUEST_IDS: AtomicU64 = AtomicU64::new(1);
@@ -94,6 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             latency_ms: AtomicU64::new(0),
         },
         tabs: Mutex::new(HashMap::new()),
+        replays: idempotency::Store::new(),
     });
 
     let cors = CorsLayer::new()
@@ -117,6 +123,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/metrics", get(metrics_handler))
         .route("/.well-known/nexus402.json", get(catalog_handler))
         .route("/api/v1/compute", post(compute_handler))
+        .route("/api/v1/compute/stream", post(stream::handler))
+        .route("/api/v1/entitlements/{task_id}", get(entitlement::handler))
         .route(
             "/api/v1/tabs/{tab_id}/settle",
             post(voucher::settle_handler),
@@ -252,11 +260,11 @@ async fn catalog_handler(State(state): State<Arc<AppState>>) -> impl IntoRespons
         "protocol": "x402-v2",
         "schemes": ["exact", "upto", "batch-settlement", "auth-capture"],
         "services": [
-            {"name": "web_brief", "price": "0.15", "priceUnits": PRICE_WEB_BRIEF.to_string(), "timeoutBlocks": TASK_TIMEOUT_BLOCKS, "input": "public https URL"},
-            {"name": "ai_synthesis", "price": "0.25", "priceUnits": PRICE_AI_SYNTHESIS.to_string(), "schemes": ["exact", "upto"], "uptoUnits": PRICE_UPTO_CEILING.to_string(), "timeoutBlocks": TASK_TIMEOUT_BLOCKS, "input": "prompt text"},
-            {"name": "chain_audit", "price": "0.50", "priceUnits": PRICE_CHAIN_AUDIT.to_string(), "timeoutBlocks": TASK_TIMEOUT_BLOCKS, "input": "0x address"},
-            {"name": "deep_due_diligence", "price": "0.60", "priceUnits": PRICE_DEEP_DUE_DILIGENCE.to_string(), "timeoutBlocks": TASK_TIMEOUT_BLOCKS, "input": "address and optional https URL"},
-            {"name": "micro_call", "price": "0.05", "priceUnits": crate::protocol::PRICE_MICRO_CALL.to_string(), "schemes": ["batch-settlement"], "timeoutBlocks": TASK_TIMEOUT_BLOCKS, "input": "short text"}
+            {"name": "web_brief", "price": format_tusd8(quoted_units("web_brief")), "priceUnits": quoted_units("web_brief").to_string(), "timeoutBlocks": TASK_TIMEOUT_BLOCKS, "input": "public https URL"},
+            {"name": "ai_synthesis", "price": format_tusd8(quoted_units("ai_synthesis")), "priceUnits": quoted_units("ai_synthesis").to_string(), "schemes": ["exact", "upto"], "uptoUnits": scale_upto().to_string(), "timeoutBlocks": TASK_TIMEOUT_BLOCKS, "input": "prompt text"},
+            {"name": "chain_audit", "price": format_tusd8(quoted_units("chain_audit")), "priceUnits": quoted_units("chain_audit").to_string(), "timeoutBlocks": TASK_TIMEOUT_BLOCKS, "input": "0x address"},
+            {"name": "deep_due_diligence", "price": format_tusd8(quoted_units("deep_due_diligence")), "priceUnits": quoted_units("deep_due_diligence").to_string(), "timeoutBlocks": TASK_TIMEOUT_BLOCKS, "input": "address and optional https URL"},
+            {"name": "micro_call", "price": format_tusd8(quoted_units("micro_call")), "priceUnits": quoted_units("micro_call").to_string(), "schemes": ["batch-settlement"], "timeoutBlocks": TASK_TIMEOUT_BLOCKS, "input": "short text"}
         ]
     }))
 }
@@ -301,6 +309,9 @@ async fn compute_handler(
     headers: HeaderMap,
     Json(payload): Json<ComputeRequest>,
 ) -> Response {
+    if let Some(replay) = state.replays.replay(&headers) {
+        return replay;
+    }
     let service = match resolve_service(&payload) {
         Ok(service) => service,
         Err(err) => {
@@ -331,7 +342,7 @@ async fn compute_handler(
     } else {
         TASK_TIMEOUT_BLOCKS
     };
-    let price = service_price(service);
+    let price = quoted_units(service);
     let task_hash = calculate_task_hash(&payload);
     let task_hash_hex = format!("0x{}", hex::encode(task_hash));
 
@@ -433,7 +444,7 @@ async fn compute_handler(
                 scheme: "upto".to_string(),
                 network: "eip155:44005".to_string(),
                 asset: DEFAULT_TUSD8_ADDRESS.to_string(),
-                amount: PRICE_UPTO_CEILING.to_string(),
+                amount: scale_upto().to_string(),
                 pay_to,
                 task_hash: task_hash_hex.clone(),
                 timeout_blocks,
@@ -442,6 +453,7 @@ async fn compute_handler(
         let wire = X402Required {
             x402_version: 2,
             accepts,
+            extensions: server_extensions(),
         };
         if let Ok(value) = encode_header(&wire).parse() {
             response_headers.insert(PAYMENT_REQUIRED.clone(), value);
@@ -496,12 +508,18 @@ async fn compute_handler(
     };
 
     let metered = payload.scheme == "upto" && service == "ai_synthesis";
-    let required_units = if metered { PRICE_UPTO_CEILING } else { price };
+    let required_units = if metered { scale_upto() } else { price };
     let facilitator_url = std::env::var("FACILITATOR_URL")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     info!("Validating on-chain escrow lock for taskId: 0x{task_id_hex}");
+    let traceparent = headers
+        .get("traceparent")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let mut spans = trace::Recorder::new();
+    let verify_at = Instant::now();
     let verification = if let Some(url) = facilitator_url.as_deref() {
         facilitator::verify_with_facilitator(
             url,
@@ -509,6 +527,7 @@ async fn compute_handler(
             &task_hash_hex,
             required_units,
             &state.blockchain.worker_address().to_string(),
+            traceparent.as_deref(),
         )
         .await
     } else {
@@ -517,9 +536,14 @@ async fn compute_handler(
             .verify_escrow(task_id_bytes, task_hash, required_units)
             .await
     };
+    spans.record(
+        "escrow_rpc_verify",
+        verify_at,
+        if verification.is_err() { "error" } else { "ok" },
+    );
     if let Err(err) = verification {
         error!("Escrow verification failed: {err}");
-        return (
+        let mut response = (
             StatusCode::PAYMENT_REQUIRED,
             Json(serde_json::json!({
                 "error": "Escrow verification failed",
@@ -527,6 +551,8 @@ async fn compute_handler(
             })),
         )
             .into_response();
+        trace::apply(&mut response, &spans);
+        return response;
     }
 
     let started = Instant::now();
@@ -651,23 +677,26 @@ async fn compute_handler(
     };
     let result_hash = hash_bytes(output.as_bytes());
     let result_hash_hex = format!("0x{}", hex::encode(result_hash));
+    spans.record("compute_execution", started, "ok");
     let evaluated = payload.scheme == "auth-capture"
         || signed
             .as_ref()
             .is_some_and(|payment| payment.scheme == "auth-capture");
     if evaluated {
         info!("Submitting work for evaluator review on taskId: 0x{task_id_hex}");
+        let claim_at = Instant::now();
         match state
             .blockchain
             .submit_for_evaluation(task_id_bytes, result_hash)
             .await
         {
             Ok(submit_tx) => {
+                spans.record("aevum_claim_settle", claim_at, "ok");
                 state
                     .counters
                     .latency_ms
                     .store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-                let response = ComputeResponse {
+                let body = ComputeResponse {
                     status: "SUBMITTED_FOR_EVALUATION".to_string(),
                     result: output,
                     task_id: format!("0x{task_id_hex}"),
@@ -680,12 +709,15 @@ async fn compute_handler(
                     breakdown: None,
                     provenance: None,
                 };
-                return (StatusCode::OK, Json(response)).into_response();
+                let mut response = (StatusCode::OK, Json(body)).into_response();
+                trace::apply(&mut response, &spans);
+                return response;
             }
             Err(err) => {
+                spans.record("aevum_claim_settle", claim_at, "error");
                 state.counters.failed.fetch_add(1, Ordering::Relaxed);
                 error!("Failed to submit work for evaluation: {err}");
-                return (
+                let mut response = (
                     StatusCode::BAD_GATEWAY,
                     Json(serde_json::json!({
                         "error": "submitWorkForEvaluation failed",
@@ -693,11 +725,14 @@ async fn compute_handler(
                     })),
                 )
                     .into_response();
+                trace::apply(&mut response, &spans);
+                return response;
             }
         }
     }
 
     info!("Submitting cryptographic execution proof to NexusEscrow...");
+    let claim_at = Instant::now();
     let (claim_tx, settled_units, ceiling, actual_amount, refunded_change) = if metered {
         let locked = match state.blockchain.escrow_amount(task_id_bytes).await {
             Ok(amount) => amount,
@@ -727,6 +762,7 @@ async fn compute_handler(
                 task_id_bytes,
                 result_hash,
                 Some(actual),
+                traceparent.as_deref(),
             )
             .await
         } else {
@@ -744,9 +780,10 @@ async fn compute_handler(
                 Some(refund.to_string()),
             ),
             Err(err) => {
+                spans.record("aevum_claim_settle", claim_at, "error");
                 state.counters.failed.fetch_add(1, Ordering::Relaxed);
                 error!("Failed to claim metered payout: {err}");
-                return (
+                let mut response = (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(serde_json::json!({
                         "error": "Failed to claim escrow payout on-chain",
@@ -754,6 +791,8 @@ async fn compute_handler(
                     })),
                 )
                     .into_response();
+                trace::apply(&mut response, &spans);
+                return response;
             }
         }
     } else {
@@ -764,6 +803,7 @@ async fn compute_handler(
                 task_id_bytes,
                 result_hash,
                 None,
+                traceparent.as_deref(),
             )
             .await
         } else {
@@ -775,9 +815,10 @@ async fn compute_handler(
         match claim {
             Ok(tx_hash) => (tx_hash, price, None, None, None),
             Err(err) => {
+                spans.record("aevum_claim_settle", claim_at, "error");
                 state.counters.failed.fetch_add(1, Ordering::Relaxed);
                 error!("Failed to claim on-chain payout: {err}");
-                return (
+                let mut response = (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(serde_json::json!({
                         "error": "Failed to claim escrow payout on-chain",
@@ -785,9 +826,12 @@ async fn compute_handler(
                     })),
                 )
                     .into_response();
+                trace::apply(&mut response, &spans);
+                return response;
             }
         }
     };
+    spans.record("aevum_claim_settle", claim_at, "ok");
 
     info!("Payout claimed! Tx Hash: {claim_tx}");
     state.counters.settled.fetch_add(1, Ordering::Relaxed);
@@ -799,9 +843,9 @@ async fn compute_handler(
         .counters
         .latency_ms
         .store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-    let response = ComputeResponse {
+    let payload = ComputeResponse {
         status: "COMPLETED".to_string(),
-        result: output,
+        result: output.clone(),
         task_id: format!("0x{task_id_hex}"),
         task_hash: task_hash_hex,
         result_hash: result_hash_hex.clone(),
@@ -816,17 +860,35 @@ async fn compute_handler(
         },
         provenance,
     };
-    let mut response = (StatusCode::OK, Json(response)).into_response();
+    let body_bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    let mut response = (StatusCode::OK, Json(payload)).into_response();
+    trace::apply(&mut response, &spans);
     let settled = PaymentResponseHeader {
         x402_version: 2,
         status: "settled".to_string(),
         claim_tx_hash: claim_tx.clone(),
         result_hash: result_hash_hex.clone(),
         explorer_url: format!("{EXPLORER_TX_PREFIX}{claim_tx}"),
-        actual_amount,
-        refunded_change,
+        actual_amount: actual_amount.clone(),
+        refunded_change: refunded_change.clone(),
+        success: true,
+        transaction: claim_tx.clone(),
+        network: "eip155:44005".to_string(),
+        amount: actual_amount.clone().unwrap_or_else(|| settled_units.to_string()),
+        extensions: finalize_extensions(&signed.as_ref().map(|payment| payment.extensions.clone()).unwrap_or_default()),
     };
-    if let Ok(value) = encode_header(&settled).parse() {
+    let payment_header = encode_header(&settled);
+    let task_label = format!("0x{task_id_hex}");
+    state.replays.remember(idempotency::SettledRecord {
+        headers: &headers,
+        task_id: &task_label,
+        result: &output,
+        result_hash: &result_hash_hex,
+        body: &body_bytes,
+        payment_response: &payment_header,
+        claim_tx: &claim_tx,
+    });
+    if let Ok(value) = payment_header.parse() {
         response
             .headers_mut()
             .insert(PAYMENT_RESPONSE.clone(), value);

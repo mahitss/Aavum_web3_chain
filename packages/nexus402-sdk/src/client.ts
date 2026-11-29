@@ -9,6 +9,7 @@ import {
   type Hex,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { keccak256, stringToHex } from 'viem';
 
 export const TUSD8_ADDRESS = '0x456569838f1d43009A91ebA4263147Afd7233483' as const;
 const AEVUM_NETWORK = 'eip155:44005';
@@ -55,6 +56,7 @@ export type PaymentChallenge = {
   payTo: Address;
   taskHash: Hex;
   timeoutBlocks: bigint;
+  extensions?: Record<string, unknown>;
 };
 
 export type LockResult = { taskId: Hex; lockTxHash: Hex };
@@ -78,9 +80,43 @@ export type Fetch402Result = {
   } | null;
 };
 
+export type EntitlementResult = {
+  taskId: string;
+  result: string;
+  resultHash: string;
+  receipt: unknown;
+};
+
 export type NexusClient = {
   fetch402: (url: string, init?: RequestInit) => Promise<Fetch402Result>;
+  fetchEntitlement: (workerUrl: string, taskId: string) => Promise<EntitlementResult>;
 };
+
+export const SERVER_EXTENSIONS = {
+  'nexus402-escrow': { network: AEVUM_NETWORK, asset: TUSD8_ADDRESS },
+  'erc8004-passport': { standard: 'ERC-8004' },
+  'erc8183-evaluator': { scheme: 'auth-capture' },
+} as const;
+
+export function echoPaymentExtensions(
+  advertised: Record<string, unknown> | undefined,
+  client: { idempotencyKey?: string; delegationDigest?: string },
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(advertised ?? {}) };
+  for (const [key, value] of Object.entries(SERVER_EXTENSIONS)) {
+    if (!(key in out)) out[key] = value;
+  }
+  if (client.idempotencyKey && !('idempotencyKey' in out)) out.idempotencyKey = client.idempotencyKey;
+  if (client.delegationDigest && !('delegationDigest' in out)) out.delegationDigest = client.delegationDigest;
+  if (advertised) {
+    for (const [key, value] of Object.entries(advertised)) out[key] = value;
+  }
+  return out;
+}
+
+export function entitlementMessage(taskId: string, timestamp: number) {
+  return `Nexus402 entitlement\n${taskId}\n${timestamp}`;
+}
 
 export function createNexusClient(config: NexusClientConfig): NexusClient {
   const lock = config.lockEscrow ?? ((challenge: PaymentChallenge) => lockOnChain(config, challenge));
@@ -91,12 +127,17 @@ export function createNexusClient(config: NexusClientConfig): NexusClient {
       const challenge = decodePaymentRequired(first.headers.get('PAYMENT-REQUIRED'));
       assertChallenge(challenge, config.maxPerTaskAmount);
       const locked = await lock(challenge);
+      const idempotencyKey = new Headers(init?.headers).get('Idempotency-Key') || undefined;
       const signature = encodeHeader({
         x402Version: 2,
         taskId: locked.taskId,
         lockTxHash: locked.lockTxHash,
         agentKey: accountAddress(config.agentPrivateKey),
         principal: config.principalAddress,
+        extensions: echoPaymentExtensions(challenge.extensions, {
+          idempotencyKey,
+          delegationDigest: keccak256(stringToHex(locked.taskId)),
+        }),
       });
       const retry = await fetch(url, withHeader(init, 'PAYMENT-SIGNATURE', signature));
       const paymentHeader = retry.headers.get('PAYMENT-RESPONSE');
@@ -111,6 +152,18 @@ export function createNexusClient(config: NexusClientConfig): NexusClient {
         },
       };
     },
+    async fetchEntitlement(workerUrl, taskId) {
+      const account = privateKeyToAccount(config.agentPrivateKey);
+      const timestamp = Math.floor(Date.now() / 1000);
+      const signature = await account.signMessage({ message: entitlementMessage(taskId, timestamp) });
+      const proof = encodeHeader({ wallet: account.address, timestamp, signature });
+      const response = await fetch(`${workerUrl.replace(/\/$/, '')}/api/v1/entitlements/${taskId}`, {
+        headers: { 'X-Nexus402-Auth': proof },
+      });
+      const body = (await response.json()) as EntitlementResult & { error?: string };
+      if (!response.ok) throw new Error(body.error || `entitlement request failed (${response.status})`);
+      return body;
+    },
   };
 }
 
@@ -119,8 +172,10 @@ export function decodePaymentRequired(header: string | null): PaymentChallenge {
   const envelope = JSON.parse(decodeBase64(header)) as {
     x402Version?: number;
     accepts?: Array<Record<string, string | number>>;
+    extensions?: Record<string, unknown>;
   };
   const accepts = envelope.accepts ?? [];
+  const extensions = envelope.extensions;
   const accepted = accepts.find((item) => String(item.scheme ?? '') === 'nexus-escrow-v1') ?? accepts[0];
   if (!accepted || envelope.x402Version !== 2) throw new Error('unsupported x402 payment challenge');
   const asset = String(accepted.asset ?? '');
@@ -137,6 +192,7 @@ export function decodePaymentRequired(header: string | null): PaymentChallenge {
     payTo,
     taskHash: taskHash as Hex,
     timeoutBlocks: BigInt(accepted.timeoutBlocks ?? 50),
+    extensions,
   };
 }
 

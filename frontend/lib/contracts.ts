@@ -11,6 +11,8 @@ export const API_URL =
   process.env.NEXT_PUBLIC_API_URL ||
   'http://localhost:8081';
 
+export const WORKER_URL = process.env.NEXT_PUBLIC_WORKER_URL || 'http://localhost:8080';
+
 export const nexusEscrowAbi = [
   {
     type: 'function',

@@ -18,6 +18,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 	"github.com/nexus402/agent-orchestrator/pkg/evaluator"
+	"github.com/nexus402/agent-orchestrator/pkg/tracing"
 	"github.com/nexus402/agent-orchestrator/pkg/types"
 	"github.com/nexus402/agent-orchestrator/pkg/x402"
 )
@@ -78,12 +79,15 @@ func (s *Server) runEvaluatorDispute() {
 	}
 	_ = before
 
+	lockSpan := job.Trace.Begin("aevum_escrow_lock", "orchestrator")
 	taskID, lockTx, _, err := s.aevumClient.LockEvaluatedEscrow(ctx, worker, evaluatorAddress, big.NewInt(300_000), 50, 30, taskHash)
 	if err != nil {
+		lockSpan.End("error")
 		job.LockTxHash = lockTx
 		s.failDispute(job, err)
 		return
 	}
+	lockSpan.End("ok")
 	job.LockTxHash = lockTx
 	job.TaskId = "0x" + hex.EncodeToString(taskID[:])
 	job.TaskHash = "0x" + hex.EncodeToString(taskHash[:])
@@ -108,19 +112,26 @@ func (s *Server) runEvaluatorDispute() {
 		return
 	}
 	request.Header.Set("Content-Type", "application/json")
+	x402.AttachIdempotency(request, job)
+	tracing.Stamp(request, job.Trace)
 	request.Header.Set("PAYMENT-SIGNATURE", base64.StdEncoding.EncodeToString(wire))
 	request.Header.Set("x-simulate-garbage", "1")
+	paid := job.Trace.Begin("worker_paid_retry", "orchestrator")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
+		paid.End("error")
 		s.failDispute(job, err)
 		return
 	}
 	defer response.Body.Close()
+	job.Trace.IngestWorker(paid.Started(), response.Header.Get("X-Nexus402-Trace-Spans"))
 	payload, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if response.StatusCode != http.StatusOK {
+		paid.End("error")
 		s.failDispute(job, fmt.Errorf("worker returned %d: %s", response.StatusCode, string(payload)))
 		return
 	}
+	paid.End("ok")
 	var submitted struct {
 		Result     string `json:"result"`
 		ResultHash string `json:"result_hash"`
@@ -132,17 +143,21 @@ func (s *Server) runEvaluatorDispute() {
 	}
 	job.Result = submitted.Result
 	job.ResultHash = submitted.ResultHash
+	verdict := job.Trace.Begin("evaluator_verdict", "evaluator")
 	approved, reason := evaluator.Inspect(prompt, submitted.Result, submitted.ResultHash)
 	if approved {
+		verdict.End("error")
 		s.failDispute(job, fmt.Errorf("evaluator accepted garbage output"))
 		return
 	}
 	refundTx, _, err := s.aevumClient.EvaluateTask(ctx, evaluatorKey, taskID, false, reason)
 	if err != nil {
+		verdict.End("error")
 		job.RefundTxHash = refundTx
 		s.failDispute(job, err)
 		return
 	}
+	verdict.End("ok")
 	_, _, _, afterBps, repErr := s.aevumClient.WorkerReputation(ctx, worker)
 	if repErr != nil {
 		s.failDispute(job, repErr)
@@ -225,6 +240,7 @@ func challengeTaskHash(ctx context.Context, workerURL, prompt string) ([32]byte,
 		return taskHash, err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	tracing.Stamp(request, nil)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return taskHash, err

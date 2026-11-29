@@ -104,6 +104,43 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorBody"
+  /api/v1/compute/stream:
+    post:
+      tags: [worker]
+      operationId: computeStream
+      servers:
+        - url: http://127.0.0.1:8080
+      summary: Stream ai_synthesis tokens against an upto escrow and settle the metered amount
+      parameters:
+        - $ref: "#/components/parameters/PaymentSignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ComputeRequest"
+      responses:
+        "200":
+          description: Server-sent token frames, then a settled frame after completeTaskMetered
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "402":
+          description: Payment required. The PAYMENT-REQUIRED header advertises the upto ceiling.
+          headers:
+            PAYMENT-REQUIRED:
+              description: On the wire this header is standard Base64. The schema is the decoded JSON.
+              content:
+                application/json:
+                  schema:
+                    $ref: "#/components/schemas/PaymentRequiredEnvelope"
+        "400":
+          description: The stream was requested for a service other than ai_synthesis or a scheme other than upto
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
   /api/v1/tabs/{tabId}/settle:
     post:
       tags: [worker]
@@ -217,6 +254,79 @@ paths:
                   chainId:
                     type: integer
                 required: [networks, assets, schemes, chainId]
+  /facilitator/discovery/resources:
+    get:
+      tags: [facilitator]
+      operationId: facilitatorDiscovery
+      servers:
+        - url: http://127.0.0.1:8082
+      summary: Verified tUSD8 resources discovered from worker catalogs
+      parameters:
+        - name: network
+          in: query
+          schema:
+            type: string
+        - name: scheme
+          in: query
+          schema:
+            type: string
+        - name: maxAmount
+          in: query
+          schema:
+            type: string
+        - name: minReliabilityBps
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Discovery list for the requested filters
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  x402Version:
+                    type: integer
+                  network:
+                    type: string
+                  asset:
+                    type: string
+                  resources:
+                    type: array
+                    items:
+                      type: object
+                required: [x402Version, resources]
+  /facilitator/discovery/register:
+    post:
+      tags: [facilitator]
+      operationId: facilitatorDiscoveryRegister
+      servers:
+        - url: http://127.0.0.1:8082
+      summary: Register a worker base URL after its catalog and ERC-8004 passport check out
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                baseUrl:
+                  type: string
+              required: [baseUrl]
+      responses:
+        "200":
+          description: The worker was verified and added to the catalog
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: The catalog URL was unreachable or invalid
+        "403":
+          description: The worker has no minted ERC-8004 passport
+        "503":
+          description: The identity registry or escrow address is unset
   /facilitator/verify:
     post:
       tags: [facilitator]
@@ -356,6 +466,72 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorBody"
+  /api/rfq/route:
+    post:
+      tags: [orchestrator]
+      operationId: routeRfq
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: Probe configured workers and settle with the selected quote
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                service:
+                  type: string
+                  enum: [ai_synthesis, web_brief, chain_audit]
+                prompt:
+                  type: string
+                strategy:
+                  type: string
+                  enum: [lowest_price, highest_sla, balanced]
+              required: [service, prompt, strategy]
+      responses:
+        "200":
+          description: Bid table plus the settlement attempt. A settlement error is a field, not a guessed transaction.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: The service or prompt was rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "409":
+          description: No eligible quote
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+  /.well-known/agent.json:
+    get:
+      tags: [orchestrator]
+      operationId: agentCard
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: A2A agent card
+      responses:
+        "200":
+          description: Card naming eip155:44005 and tUSD8
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  protocolVersion:
+                    type: string
+                  name:
+                    type: string
+                  payment:
+                    type: object
+                    additionalProperties: true
+                required: [protocolVersion, name, payment]
   /api/scenarios/run:
     post:
       tags: [orchestrator]
@@ -499,6 +675,52 @@ paths:
                 $ref: "#/components/schemas/ReceiptDocument"
         "404":
           description: No receipt for that task id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+  /api/traces/{taskId}:
+    get:
+      tags: [orchestrator]
+      operationId: getTrace
+      servers:
+        - url: http://127.0.0.1:8081
+      summary: Stitched W3C spans for one task
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Ordered orchestrator and worker spans
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  taskId:
+                    type: string
+                  traceparent:
+                    type: string
+                  spans:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        service:
+                          type: string
+                        startOffsetMs:
+                          type: number
+                        durationMs:
+                          type: number
+                        status:
+                          type: string
+        "404":
+          description: No trace for that task id
           content:
             application/json:
               schema:

@@ -22,8 +22,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	"github.com/nexus402/agent-orchestrator/pkg/aevum"
+	"github.com/nexus402/agent-orchestrator/pkg/anomaly"
 	"github.com/nexus402/agent-orchestrator/pkg/discovery"
 	"github.com/nexus402/agent-orchestrator/pkg/sandbox"
+	"github.com/nexus402/agent-orchestrator/pkg/tracing"
 	"github.com/nexus402/agent-orchestrator/pkg/types"
 	"github.com/nexus402/agent-orchestrator/pkg/webhooks"
 	"github.com/nexus402/agent-orchestrator/pkg/x402"
@@ -53,6 +55,7 @@ type Server struct {
 	receiptOrder   []string
 	receiptMu      sync.RWMutex
 	webhooks       *webhooks.Registry
+	guard          *anomaly.Guard
 }
 
 func main() {
@@ -84,6 +87,8 @@ func main() {
 		log.Fatalf("Failed to initialize Aevum client: %v", err)
 	}
 	x402Client := x402.NewClient(workerURL, aevumClient, perTaskLimit, hourlyLimit)
+	guard := anomaly.New(envFloat("MAX_PRICE_MULTIPLIER", 2))
+	x402Client.Guard = guard
 
 	server := &Server{
 		aevumClient:    aevumClient,
@@ -101,6 +106,7 @@ func main() {
 		directory:      discovery.New(uint64(envPositive("MIN_RELIABILITY_BPS", 8000))),
 		receipts:       map[string]x402.ReceiptDocument{},
 		webhooks:       webhooks.New(envBool("WEBHOOK_ALLOW_PRIVATE")),
+		guard:          guard,
 	}
 	hydrateCtx, hydrateCancel := context.WithTimeout(context.Background(), 45*time.Second)
 	chainLedger, hydrateErr := aevumClient.HydrateLedger(hydrateCtx)
@@ -149,10 +155,14 @@ func main() {
 	router.GET("/api/ledger/export", server.handleLedgerExport)
 	router.POST("/api/webhooks/register", publicGate, server.handleRegisterWebhook)
 	router.GET("/api/receipts/:taskId", server.handleReceipt)
+	router.GET("/api/traces/:taskId", server.handleTrace)
 	router.GET("/api/jobs", server.handleGetJobs)
 	router.POST("/api/jobs", publicGate, server.handleCreateJob)
+	router.POST("/api/rfq/route", publicGate, server.handleRFQ)
+	router.GET("/.well-known/agent.json", server.handleAgentCard)
 	router.POST("/api/scenarios/run", publicGate, server.handleScenario)
 	router.GET("/api/events", server.handleEvents)
+	router.GET("/api/guardrails/stats", server.handleGuardrails)
 	x402Client.Notify = func(job *types.TaskJob) {
 		server.publishJob(job)
 		if job.Status == "SETTLED" {
@@ -297,6 +307,19 @@ func (s *Server) handleCreateJob(c *gin.Context) {
 		Scheme:    scheme,
 		Evaluator: req.Evaluator || scheme == "auth-capture",
 	}
+	if s.guard != nil {
+		if err := s.guard.AllowPrompt(service, req.Prompt, req.AllowLoop); err != nil {
+			job.Status = "BLOCKED"
+			job.Event = "ANOMALY_LOOP_DETECTED"
+			job.Error = err.Error()
+			s.jobsMu.Lock()
+			s.pushJobLocked(job)
+			s.jobsMu.Unlock()
+			s.publishJob(job)
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error(), "code": "ANOMALY_LOOP_DETECTED", "id": job.ID})
+			return
+		}
+	}
 
 	s.jobsMu.Lock()
 	s.pushJobLocked(job)
@@ -324,6 +347,9 @@ func (s *Server) markFailed(job *types.TaskJob, err error) {
 		job.Status = "BLOCKED_REVOKED"
 	case strings.Contains(err.Error(), "504"):
 		job.Status = "AWAITING_REFUND"
+	case strings.Contains(err.Error(), "ANOMALY_PRICE_SPIKE"):
+		job.Status = "BLOCKED"
+		job.Event = "ANOMALY_PRICE_SPIKE"
 	default:
 		job.Status = "FAILED"
 	}
@@ -396,6 +422,9 @@ func (s *Server) remember(job *types.TaskJob) {
 }
 
 func (s *Server) pushJobLocked(job *types.TaskJob) {
+	if job.Trace == nil {
+		job.Trace = tracing.New()
+	}
 	const maxJobs = 500
 	s.jobsHistory = append(s.jobsHistory, job)
 	if extra := len(s.jobsHistory) - maxJobs; extra > 0 {
@@ -492,6 +521,37 @@ func (s *Server) handleScenario(c *gin.Context) {
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "scenario must be happy_path, velocity_attack, kill_switch_test, worker_timeout_refund, metered_batch, multi_hop_swarm, voucher_burst, or evaluator_dispute_slash"})
 	}
+}
+
+func (s *Server) handleTrace(c *gin.Context) {
+	taskID := strings.TrimSpace(c.Param("taskId"))
+	s.jobsMu.Lock()
+	var trace *tracing.Trace
+	for i := len(s.jobsHistory) - 1; i >= 0; i-- {
+		job := s.jobsHistory[i]
+		if strings.EqualFold(job.TaskId, taskID) && job.Trace != nil {
+			trace = job.Trace
+			break
+		}
+	}
+	s.jobsMu.Unlock()
+	if trace == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "trace not found"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"taskId":      taskID,
+		"traceparent": trace.Header(),
+		"spans":       trace.Snapshot(),
+	})
+}
+
+func (s *Server) handleGuardrails(c *gin.Context) {
+	if s.guard == nil {
+		c.JSON(http.StatusOK, anomaly.Stats{EstimatedGasSavedWei: "0", EstimatedGasSavedTqday: "0.000000"})
+		return
+	}
+	c.JSON(http.StatusOK, s.guard.Stats())
 }
 
 func (s *Server) handleOnchainLedger(c *gin.Context) {
@@ -758,6 +818,18 @@ func allowedOrigins() []string {
 		return []string{"http://localhost:3000"}
 	}
 	return origins
+}
+
+func envFloat(key string, fallback float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseFloat(raw, 64)
+	if err != nil || parsed <= 1 {
+		return fallback
+	}
+	return parsed
 }
 
 func envBool(key string) bool {

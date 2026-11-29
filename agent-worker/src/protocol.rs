@@ -2,6 +2,7 @@ use axum::http::HeaderName;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use sha3::{Digest, Keccak256};
 
 pub static PAYMENT_REQUIRED: HeaderName = HeaderName::from_static("payment-required");
@@ -87,6 +88,8 @@ pub struct PaymentSignature {
     pub valid_before: u64,
     #[serde(rename = "agentSignature", default)]
     pub agent_signature: String,
+    #[serde(default)]
+    pub extensions: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +97,8 @@ pub struct X402Required {
     #[serde(rename = "x402Version")]
     pub x402_version: u8,
     pub accepts: Vec<PaymentRequired>,
+    #[serde(default)]
+    pub extensions: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +116,39 @@ pub struct PaymentResponseHeader {
     pub actual_amount: Option<String>,
     #[serde(rename = "refundedChange", skip_serializing_if = "Option::is_none")]
     pub refunded_change: Option<String>,
+    #[serde(default)]
+    pub success: bool,
+    #[serde(default)]
+    pub transaction: String,
+    #[serde(default)]
+    pub network: String,
+    #[serde(default)]
+    pub amount: String,
+    #[serde(default)]
+    pub extensions: Map<String, Value>,
+}
+
+pub fn server_extensions() -> Map<String, Value> {
+    let value = serde_json::json!({
+        "nexus402-escrow": {"network": "eip155:44005", "asset": DEFAULT_TUSD8_ADDRESS},
+        "erc8004-passport": {"standard": "ERC-8004"},
+        "erc8183-evaluator": {"scheme": "auth-capture"}
+    });
+    value.as_object().cloned().unwrap_or_default()
+}
+
+pub fn finalize_extensions(client: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = server_extensions();
+    for (key, value) in client {
+        if !out.contains_key(key) {
+            out.insert(key.clone(), value.clone());
+        }
+    }
+    out
+}
+
+pub fn entitlement_message(task_id: &str, timestamp: u64) -> String {
+    format!("Nexus402 entitlement\n{task_id}\n{timestamp}")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,6 +238,34 @@ pub fn token_count(output: &str) -> u64 {
     output.chars().count().div_ceil(4).max(1) as u64
 }
 
+pub fn worker_price_bps() -> u64 {
+    std::env::var("WORKER_PRICE_BPS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|bps| *bps > 0)
+        .unwrap_or(10_000)
+}
+
+pub fn scale_price_bps(units: u64, bps: u64) -> u64 {
+    units.saturating_mul(bps) / 10_000
+}
+
+pub fn quoted_units(service: &str) -> u64 {
+    scale_price_bps(service_price(service), worker_price_bps())
+}
+
+pub fn scale_upto() -> u64 {
+    scale_price_bps(PRICE_UPTO_CEILING, worker_price_bps())
+}
+
+pub fn format_tusd8(units: u64) -> String {
+    let whole = units / 1_000_000;
+    let frac = format!("{:06}", units % 1_000_000);
+    let trimmed = frac.trim_end_matches('0');
+    let digits = if trimmed.len() < 2 { &frac[..2] } else { trimmed };
+    format!("{whole}.{digits}")
+}
+
 pub fn service_price(service: &str) -> u64 {
     match service {
         "web_brief" => PRICE_WEB_BRIEF,
@@ -270,6 +336,13 @@ mod tests {
             PRICE_DEEP_DUE_DILIGENCE,
             PRICE_HOP_CHAIN + PRICE_WEB_BRIEF + HOP_MARGIN
         );
+    }
+
+    #[test]
+    fn price_bps_scales_the_ai_synthesis_quote() {
+        assert_eq!(scale_price_bps(PRICE_AI_SYNTHESIS, 10_000), 250_000);
+        assert_eq!(scale_price_bps(PRICE_AI_SYNTHESIS, 8_800), 220_000);
+        assert_eq!(format_tusd8(220_000), "0.22");
     }
 
     #[test]

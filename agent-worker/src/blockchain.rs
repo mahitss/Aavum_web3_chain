@@ -212,6 +212,20 @@ impl BlockchainClient {
         Ok(())
     }
 
+    pub async fn task_access(&self, task_id_bytes: [u8; 32]) -> Result<(Address, Address), BlockchainError> {
+        let returned = self
+            .contract
+            .getTask(B256::from(task_id_bytes))
+            .call()
+            .await
+            .map_err(|error| BlockchainError::RpcError(error.to_string()))?;
+        let task = returned._0;
+        if task.principal == Address::ZERO && task.agentKey == Address::ZERO {
+            return Err(BlockchainError::InvalidTaskStatus(task.status));
+        }
+        Ok((task.principal, task.agentKey))
+    }
+
     pub async fn claim_payout(
         &self,
         task_id_bytes: [u8; 32],

@@ -11,6 +11,7 @@ services:
       WORKER_PRIVATE_KEY: ${WORKER_PRIVATE_KEY}
       NEXUS_ESCROW_ADDRESS: ${NEXUS_ESCROW_ADDRESS}
       WORKER_PORT: 8080
+      WORKER_PRICE_BPS: ${WORKER_PRICE_BPS:-10000}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
       ENABLE_DEMO_FAULTS: ${ENABLE_DEMO_FAULTS:-false}
     networks:
@@ -21,6 +22,25 @@ services:
       timeout: 3s
       retries: 12
       start_period: 10s
+    restart: unless-stopped
+
+  agent-worker-rfq:
+    profiles: ["rfq"]
+    build:
+      context: ./agent-worker
+    env_file:
+      - .env
+    ports:
+      - "8083:8080"
+    environment:
+      AEVUM_RPC_URL: ${AEVUM_RPC_URL:-https://rpc-test.qday.info}
+      WORKER_PRIVATE_KEY: ${WORKER_PRIVATE_KEY}
+      NEXUS_ESCROW_ADDRESS: ${NEXUS_ESCROW_ADDRESS}
+      WORKER_PORT: 8080
+      WORKER_PRICE_BPS: "8800"
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+    networks:
+      - nexus402-network
     restart: unless-stopped
 
   agent-orchestrator:

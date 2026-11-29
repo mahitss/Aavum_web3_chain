@@ -134,6 +134,16 @@ const { response, payment } = await nexus.fetch402(workerUrl, { method: 'POST', 
 
 The runnable script is `packages/nexus402-sdk/examples/agent-call.ts`. Build and test the package with `npm run build && npm test` inside `packages/nexus402-sdk`.
 
+Python agents use the same handshake from `packages/nexus402-py`:
+
+```python
+from nexus402 import NexusClient
+nexus = NexusClient(rpc_url="https://rpc-test.qday.info", escrow_address=escrow, principal_address=principal, agent_private_key=key, max_per_task_amount=1_000_000)
+paid = nexus.fetch402(f"{worker}/api/v1/compute", json={"prompt": prompt, "service": "web_brief"})
+print(paid.payment.task_id)
+print(paid.data)
+```
+
 ## Turnkey Quickstart
 
 ### Prerequisites

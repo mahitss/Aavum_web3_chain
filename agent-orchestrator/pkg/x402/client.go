@@ -19,6 +19,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/nexus402/agent-orchestrator/pkg/aevum"
+	"github.com/nexus402/agent-orchestrator/pkg/anomaly"
+	"github.com/nexus402/agent-orchestrator/pkg/tracing"
 	"github.com/nexus402/agent-orchestrator/pkg/types"
 )
 
@@ -32,6 +34,7 @@ type Client struct {
 	mu     sync.Mutex
 	spent  *big.Int
 	Notify func(*types.TaskJob)
+	Guard  *anomaly.Guard
 }
 
 func NewClient(workerURL string, aevumClient *aevum.Client, perTaskCap *big.Int, hourlyLimit *big.Int) *Client {
@@ -52,6 +55,7 @@ func (c *Client) Spent() *big.Int {
 }
 
 func (c *Client) ExecuteTask(ctx context.Context, job *types.TaskJob) error {
+	job.Trace = tracing.Or(job.Trace)
 	service := canonicalService(job)
 	reqBody, err := json.Marshal(struct {
 		Prompt          string   `json:"prompt"`
@@ -74,17 +78,23 @@ func (c *Client) ExecuteTask(ctx context.Context, job *types.TaskJob) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	AttachIdempotency(req, job)
+	tracing.Stamp(req, job.Trace)
 
+	probe := job.Trace.Begin("http_402_probe", "orchestrator")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		probe.End("error")
 		return fmt.Errorf("initial request to worker failed: %w", err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
 
 	if resp.StatusCode != http.StatusPaymentRequired {
+		probe.End("error")
 		return fmt.Errorf("expected 402 Payment Required from worker, received: %d", resp.StatusCode)
 	}
+	probe.End("ok")
 	job.PaymentRequired = resp.Header.Get("PAYMENT-REQUIRED")
 
 	job.Status = "402_CHALLENGED"
@@ -95,9 +105,15 @@ func (c *Client) ExecuteTask(ctx context.Context, job *types.TaskJob) error {
 	}
 	job.Amount = challenge.Amount
 	job.TaskHash = "0x" + hex.EncodeToString(challenge.TaskHash[:])
+	if c.Guard != nil {
+		if err := c.Guard.AllowPrice(service, challenge.Amount); err != nil {
+			return fmt.Errorf("%w", err)
+		}
+	}
 
+	alreadyLocked := job.TaskId != "" && job.LockTxHash != ""
 	reserved := false
-	if !job.BypassLocalCap {
+	if !alreadyLocked && !job.BypassLocalCap {
 		if err := c.reserve(challenge.Amount); err != nil {
 			return err
 		}
@@ -107,35 +123,41 @@ func (c *Client) ExecuteTask(ctx context.Context, job *types.TaskJob) error {
 		return c.settleOneVoucher(ctx, job, challenge, reqBody, computeURL, reserved)
 	}
 
-	var taskID [32]byte
-	var lockTxHash string
-	var deadline uint64
-	if job.Evaluator || job.Scheme == "auth-capture" {
-		taskID, lockTxHash, deadline, err = c.lockEvaluated(ctx, challenge)
-	} else {
-		taskID, lockTxHash, deadline, err = c.aevumClient.LockEscrow(ctx, challenge.Receiver, challenge.Amount, challenge.TimeoutBlocks, challenge.TaskHash)
-	}
-	if err != nil {
-		if reserved {
-			c.release(challenge.Amount)
+	if !alreadyLocked {
+		var taskID [32]byte
+		var lockTxHash string
+		var deadline uint64
+		lockSpan := job.Trace.Begin("aevum_escrow_lock", "orchestrator")
+		if job.Evaluator || job.Scheme == "auth-capture" {
+			taskID, lockTxHash, deadline, err = c.lockEvaluated(ctx, challenge)
+		} else {
+			taskID, lockTxHash, deadline, err = c.aevumClient.LockEscrow(ctx, challenge.Receiver, challenge.Amount, challenge.TimeoutBlocks, challenge.TaskHash)
 		}
-		if lockTxHash != "" {
-			job.LockTxHash = lockTxHash
+		if err != nil {
+			lockSpan.End("error")
+			if reserved {
+				c.release(challenge.Amount)
+			}
+			if lockTxHash != "" {
+				job.LockTxHash = lockTxHash
+			}
+			return fmt.Errorf("on-chain escrow lock failed: %w", err)
 		}
-		return fmt.Errorf("on-chain escrow lock failed: %w", err)
+		lockSpan.End("ok")
+		job.Status = "ESCROW_LOCKED"
+		job.TaskId = "0x" + hex.EncodeToString(taskID[:])
+		job.LockTxHash = lockTxHash
+		job.Deadline = deadline
+		c.notify(job)
 	}
-
-	job.Status = "ESCROW_LOCKED"
-	job.TaskId = "0x" + hex.EncodeToString(taskID[:])
-	job.LockTxHash = lockTxHash
-	job.Deadline = deadline
-	c.notify(job)
 
 	retryReq, err := http.NewRequestWithContext(ctx, http.MethodPost, computeURL, bytes.NewReader(reqBody))
 	if err != nil {
 		return err
 	}
 	retryReq.Header.Set("Content-Type", "application/json")
+	AttachIdempotency(retryReq, job)
+	tracing.Stamp(retryReq, job.Trace)
 	retryReq.Header.Set("X-Escrow-TaskId", job.TaskId)
 	retryReq.Header.Set("X-Escrow-TxHash", job.LockTxHash)
 	signatureBody := map[string]any{
@@ -148,6 +170,7 @@ func (c *Client) ExecuteTask(ctx context.Context, job *types.TaskJob) error {
 	if job.Scheme != "" {
 		signatureBody["scheme"] = job.Scheme
 	}
+	signatureBody["extensions"] = EchoExtensions(job.PaymentRequired, job.IdempotencyKey, DelegationDigest(job.TaskId))
 	signature, err := json.Marshal(signatureBody)
 	if err != nil {
 		return err
@@ -155,16 +178,21 @@ func (c *Client) ExecuteTask(ctx context.Context, job *types.TaskJob) error {
 	job.PaymentSignature = base64.StdEncoding.EncodeToString(signature)
 	retryReq.Header.Set("PAYMENT-SIGNATURE", job.PaymentSignature)
 
+	paid := job.Trace.Begin("worker_paid_retry", "orchestrator")
 	retryResp, err := c.httpClient.Do(retryReq)
 	if err != nil {
+		paid.End("error")
 		return fmt.Errorf("second request with escrow proof failed: %w", err)
 	}
 	defer retryResp.Body.Close()
+	job.Trace.IngestWorker(paid.Started(), retryResp.Header.Get("X-Nexus402-Trace-Spans"))
 
 	bodyBytes, _ := io.ReadAll(io.LimitReader(retryResp.Body, 1<<20))
 	if retryResp.StatusCode != http.StatusOK {
+		paid.End("error")
 		return fmt.Errorf("compute execution failed with status %d: %s", retryResp.StatusCode, string(bodyBytes))
 	}
+	paid.End("ok")
 
 	var computeResp struct {
 		Status         string `json:"status"`
@@ -186,6 +214,10 @@ func (c *Client) ExecuteTask(ctx context.Context, job *types.TaskJob) error {
 	}
 
 	job.PaymentResponse = retryResp.Header.Get("PAYMENT-RESPONSE")
+	if retryResp.Header.Get("X-Nexus402-Idempotent-Replay") == "true" {
+		job.IdempotentReplay = true
+		job.Event = "IDEMPOTENT_REPLAY"
+	}
 	if computeResp.Status == "SUBMITTED_FOR_EVALUATION" {
 		job.Status = "SUBMITTED"
 		job.Event = "SUBMITTED_FOR_EVALUATION"
@@ -439,14 +471,17 @@ func (c *Client) settleOneVoucher(ctx context.Context, job *types.TaskJob, chall
 			c.release(challenge.Amount)
 		}
 	}
+	lockSpan := job.Trace.Begin("aevum_escrow_lock", "orchestrator")
 	tabID, openTx, err := c.aevumClient.OpenSessionTab(ctx, challenge.Receiver, challenge.Amount, challenge.TimeoutBlocks)
 	if err != nil {
+		lockSpan.End("error")
 		release()
 		if openTx != "" {
 			job.LockTxHash = openTx
 		}
 		return fmt.Errorf("openSessionTab failed: %w", err)
 	}
+	lockSpan.End("ok")
 	job.LockTxHash = openTx
 	job.TaskId = "0x" + hex.EncodeToString(tabID[:])
 	job.Status = "ESCROW_LOCKED"
@@ -467,6 +502,7 @@ func (c *Client) settleOneVoucher(ctx context.Context, job *types.TaskJob, chall
 		"agentSignature":   "0x" + hex.EncodeToString(signature),
 		"agentKey":         c.aevumClient.AgentAddress().Hex(),
 		"principal":        c.aevumClient.PrincipalAddress().Hex(),
+		"extensions":       EchoExtensions(job.PaymentRequired, job.IdempotencyKey, DelegationDigest(job.TaskId)),
 	})
 	if err != nil {
 		release()
@@ -479,25 +515,35 @@ func (c *Client) settleOneVoucher(ctx context.Context, job *types.TaskJob, chall
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	AttachIdempotency(request, job)
+	tracing.Stamp(request, job.Trace)
 	request.Header.Set("PAYMENT-SIGNATURE", job.PaymentSignature)
 	request.Header.Set("x-defer-voucher-flush", "1")
+	paid := job.Trace.Begin("worker_paid_retry", "orchestrator")
 	response, err := c.httpClient.Do(request)
 	if err != nil {
+		paid.End("error")
 		release()
 		return err
 	}
 	defer response.Body.Close()
+	if job.Trace != nil {
+		job.Trace.IngestWorker(paid.Started(), response.Header.Get("X-Nexus402-Trace-Spans"))
+	}
 	payload, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	job.PaymentResponse = response.Header.Get("PAYMENT-RESPONSE")
 	if response.StatusCode != http.StatusOK {
+		paid.End("error")
 		release()
 		return fmt.Errorf("voucher call returned %d: %s", response.StatusCode, string(payload))
 	}
+	paid.End("ok")
 	settleURL := strings.TrimSuffix(computeURL, "/api/v1/compute") + "/api/v1/tabs/" + job.TaskId + "/settle"
 	settleRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, settleURL, nil)
 	if err != nil {
 		return err
 	}
+	tracing.Stamp(settleRequest, job.Trace)
 	settleResponse, err := c.httpClient.Do(settleRequest)
 	if err != nil {
 		return err

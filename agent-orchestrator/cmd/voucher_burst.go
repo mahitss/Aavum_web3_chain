@@ -14,7 +14,9 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
+	"github.com/nexus402/agent-orchestrator/pkg/tracing"
 	"github.com/nexus402/agent-orchestrator/pkg/types"
+	"github.com/nexus402/agent-orchestrator/pkg/x402"
 )
 
 func (s *Server) runVoucherBurst() {
@@ -81,6 +83,8 @@ func (s *Server) runVoucherBurst() {
 			return
 		}
 		request.Header.Set("Content-Type", "application/json")
+		x402.AttachIdempotency(request, job)
+		tracing.Stamp(request, job.Trace)
 		request.Header.Set("PAYMENT-SIGNATURE", base64.StdEncoding.EncodeToString(wire))
 		request.Header.Set("x-defer-voucher-flush", "1")
 		started := time.Now()
@@ -103,6 +107,7 @@ func (s *Server) runVoucherBurst() {
 		s.failBurst(job, err)
 		return
 	}
+	tracing.Stamp(settleRequest, job.Trace)
 	settleResponse, err := client.Do(settleRequest)
 	if err != nil {
 		s.failBurst(job, err)

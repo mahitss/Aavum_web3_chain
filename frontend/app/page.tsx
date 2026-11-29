@@ -10,6 +10,7 @@ import { MeshBoundary } from '@/components/3d/MeshBoundary';
 import { EmergencyPanic } from '@/components/controls/EmergencyPanic';
 import { SessionDelegator } from '@/components/controls/SessionDelegator';
 import { OrgVaultPanel } from '@/components/controls/OrgVaultPanel';
+import { SpendAnalytics } from '@/components/analytics/SpendAnalytics';
 import { ProtocolPlayground } from '@/components/playground/ProtocolPlayground';
 import { DualTerminal, type LedgerRow } from '@/components/terminal/DualTerminal';
 import { JudgeTour } from '@/components/ui/JudgeTour';
@@ -62,6 +63,7 @@ type OrchestratorJob = {
   payment_required?: string;
   payment_signature?: string;
   payment_response?: string;
+  idempotent_replay?: boolean;
   provenance?: {
     parentTaskId?: string;
     parentAmount?: string;
@@ -480,6 +482,7 @@ export default function HomePage() {
               </ul>
             )}
           </section>
+          <SpendAnalytics />
           <ProtocolPlayground
             jobs={jobs}
             services={[...new Set(catalog.flatMap((worker) => (worker.services || []).map((item) => item.name)).filter(Boolean))]}
@@ -563,7 +566,7 @@ export default function HomePage() {
               });
             }}
           />
-          <DualTerminal logs={logs} ledger={ledger} live={live} onHistoryReady={markHistoryReady} receipt={[...jobs].reverse().find((job) => job.actual_amount) || null} />
+          <DualTerminal logs={logs} ledger={ledger} live={live} onHistoryReady={markHistoryReady} idempotent={jobs.some((job) => job.idempotent_replay)} receipt={[...jobs].reverse().find((job) => job.actual_amount) || null} />
         </div>
       </section>
     </main>

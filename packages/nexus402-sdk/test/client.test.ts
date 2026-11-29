@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { assertChallenge, createNexusClient, decodePaymentRequired, TUSD8_ADDRESS, type PaymentChallenge } from '../src/client';
+import { assertChallenge, createNexusClient, decodePaymentRequired, echoPaymentExtensions, TUSD8_ADDRESS, type PaymentChallenge } from '../src/client';
 
 const taskHash = `0x${'11'.repeat(32)}` as const;
 const payTo = '0x3000000000000000000000000000000000000003' as const;
@@ -113,6 +113,10 @@ describe('fetch402', () => {
     const signature = JSON.parse(Buffer.from(calls[1]?.signature ?? '', 'base64').toString('utf8'));
     expect(signature.x402Version).toBe(2);
     expect(signature.taskId).toBe(paid.payment?.taskId);
+    expect(signature.extensions['nexus402-escrow'].network).toBe('eip155:44005');
+    expect(signature.extensions['erc8004-passport'].standard).toBe('ERC-8004');
+    expect(signature.extensions['erc8183-evaluator'].scheme).toBe('auth-capture');
+    expect(signature.extensions.delegationDigest).toMatch(/^0x[0-9a-f]{64}$/);
   });
 
   it('returns a non-402 response without locking', async () => {
@@ -137,6 +141,46 @@ describe('assertChallenge', () => {
   it('accepts the priced tUSD8 challenge', () => {
     expect(() => assertChallenge(challenge(), 150_000n)).not.toThrow();
   });
+});
+
+it('keeps advertised extension values and appends client metadata', () => {
+  const echoed = echoPaymentExtensions(
+    {
+      'nexus402-escrow': { network: 'eip155:44005', asset: TUSD8_ADDRESS, marker: true },
+      'erc8004-passport': { standard: 'ERC-8004' },
+      'erc8183-evaluator': { scheme: 'auth-capture' },
+    },
+    { idempotencyKey: 'key-1', delegationDigest: 'abc' },
+  );
+  expect(echoed['nexus402-escrow']).toMatchObject({ marker: true });
+  expect(echoed.idempotencyKey).toBe('key-1');
+  expect(echoed.delegationDigest).toBe('abc');
+});
+
+it('fetchEntitlement sends a short-lived wallet proof', async () => {
+  const calls: Array<{ url: string; auth: string | null }> = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, auth: new Headers(init?.headers).get('X-Nexus402-Auth') });
+      return new Response(JSON.stringify({ taskId: '0xabc', result: 'cached', resultHash: '0xhash', receipt: { taskId: '0xabc' } }), { status: 200 });
+    }),
+  );
+  const client = createNexusClient({
+    rpcUrl: 'https://rpc-test.qday.info',
+    escrowAddress: '0x1000000000000000000000000000000000000001',
+    principalAddress: '0x2000000000000000000000000000000000000002',
+    agentPrivateKey: `0x${'ab'.repeat(32)}`,
+    maxPerTaskAmount: 1n,
+  });
+  const body = await client.fetchEntitlement('https://worker.example/', '0xabc');
+  expect(body.result).toBe('cached');
+  expect(calls[0]?.url).toBe('https://worker.example/api/v1/entitlements/0xabc');
+  const proof = JSON.parse(Buffer.from(calls[0]?.auth ?? '', 'base64').toString('utf8'));
+  expect(proof.wallet).toMatch(/^0x[0-9a-fA-F]{40}$/);
+  expect(proof.signature).toMatch(/^0x/);
+  expect(Math.abs(proof.timestamp - Math.floor(Date.now() / 1000))).toBeLessThan(60);
+  vi.unstubAllGlobals();
 });
 
 function headerFor(amount: string) {

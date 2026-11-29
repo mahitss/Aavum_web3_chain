@@ -28,6 +28,7 @@ pub async fn verify_with_facilitator(
     task_hash_hex: &str,
     required_units: u64,
     pay_to: &str,
+    traceparent: Option<&str>,
 ) -> Result<(), BlockchainError> {
     let body = serde_json::json!({
         "paymentSignature": { "taskId": format!("0x{task_id_hex}") },
@@ -41,7 +42,7 @@ pub async fn verify_with_facilitator(
             "timeoutBlocks": crate::protocol::TASK_TIMEOUT_BLOCKS
         }
     });
-    let response: VerifyResponse = post(base_url, "/facilitator/verify", &body).await?;
+    let response: VerifyResponse = post(base_url, "/facilitator/verify", &body, traceparent).await?;
     if !response.is_valid {
         let reason = if response.reason.is_empty() {
             response.error
@@ -61,6 +62,7 @@ pub async fn settle_with_facilitator(
     task_id_bytes: [u8; 32],
     result_hash: [u8; 32],
     actual_amount: Option<u64>,
+    traceparent: Option<&str>,
 ) -> Result<String, BlockchainError> {
     let signature = if let Some(amount) = actual_amount {
         chain
@@ -75,7 +77,7 @@ pub async fn settle_with_facilitator(
         "workerSignature": format!("0x{}", hex::encode(signature)),
         "actualAmount": actual_amount.map(|amount| amount.to_string()).unwrap_or_default(),
     });
-    let response: SettleResponse = post(base_url, "/facilitator/settle", &body).await?;
+    let response: SettleResponse = post(base_url, "/facilitator/settle", &body, traceparent).await?;
     if !response.settled || response.tx_hash.is_empty() {
         return Err(BlockchainError::RpcError(format!(
             "facilitator settlement failed: {}",
@@ -89,15 +91,18 @@ async fn post<T: for<'de> Deserialize<'de>>(
     base_url: &str,
     path: &str,
     body: &serde_json::Value,
+    traceparent: Option<&str>,
 ) -> Result<T, BlockchainError> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(90))
         .build()
         .map_err(|error| BlockchainError::RpcError(error.to_string()))?;
     let url = format!("{}{path}", base_url.trim_end_matches('/'));
-    let response = client
-        .post(url)
-        .json(body)
+    let mut request = client.post(url).json(body);
+    if let Some(parent) = traceparent {
+        request = request.header("traceparent", parent);
+    }
+    let response = request
         .send()
         .await
         .map_err(|error| BlockchainError::RpcError(error.to_string()))?;

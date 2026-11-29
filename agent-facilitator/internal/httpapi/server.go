@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nexus402/agent-facilitator/internal/chain"
+	"github.com/nexus402/agent-facilitator/internal/discovery"
 	"github.com/nexus402/agent-facilitator/internal/x402"
 )
 
@@ -21,18 +22,67 @@ type Chain interface {
 }
 
 type Server struct {
-	Chain Chain
+	Chain   Chain
+	Catalog *discovery.Catalog
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /facilitator/supported", s.supported)
+	mux.HandleFunc("GET /facilitator/discovery/resources", s.resources)
+	mux.HandleFunc("POST /facilitator/discovery/register", s.register)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "healthy"})
 	})
 	mux.HandleFunc("POST /facilitator/verify", s.verify)
 	mux.HandleFunc("POST /facilitator/settle", s.settle)
 	return mux
+}
+
+func (s *Server) resources(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	var listed []discovery.Resource
+	if s.Catalog != nil {
+		listed = s.Catalog.List(query.Get("network"), query.Get("scheme"), query.Get("maxAmount"), query.Get("minReliabilityBps"))
+	}
+	if listed == nil {
+		listed = []discovery.Resource{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"x402Version": 2,
+		"network":     x402.Network,
+		"asset":       x402.TUSD8,
+		"resources":   listed,
+	})
+}
+
+func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	if s.Catalog == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "discovery catalog is unset"})
+		return
+	}
+	var body struct {
+		BaseURL string `json:"baseUrl"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid registration body"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	resource, err := s.Catalog.Register(ctx, body.BaseURL)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "unset") {
+			status = http.StatusServiceUnavailable
+		}
+		if strings.Contains(err.Error(), "passport") {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, resource)
 }
 
 func (s *Server) supported(w http.ResponseWriter, _ *http.Request) {

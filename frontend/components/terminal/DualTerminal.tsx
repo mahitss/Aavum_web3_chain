@@ -22,6 +22,7 @@ type ChainEvent = {
   txHash?: string;
   amount?: string;
   explorerUrl?: string;
+  taskId?: string;
 };
 
 export function DualTerminal({
@@ -30,12 +31,14 @@ export function DualTerminal({
   live = false,
   onHistoryReady,
   receipt = null,
+  idempotent = false,
 }: {
   logs: string[];
   ledger: LedgerRow[];
   live?: boolean;
   onHistoryReady?: () => void;
   receipt?: { ceiling?: string; actual_amount?: string; refunded_change?: string; claim_tx_hash?: string; breakdown?: string[] } | null;
+  idempotent?: boolean;
 }) {
   const stream = useRef<HTMLPreElement>(null);
   const [copied, setCopied] = useState<'stream' | 'ledger' | null>(null);
@@ -85,7 +88,10 @@ export function DualTerminal({
     <div data-tour="proof" className="grid gap-4">
       <section className="term rounded-2xl border border-line p-4">
         <header className="mb-3 flex items-center justify-between text-sm text-slate-300">
-          <span>Activity {live ? '· live' : '· reconnecting'}</span>
+          <span className="inline-flex items-center gap-2">
+            Activity {live ? '· live' : '· reconnecting'}
+            {idempotent ? <span className="rounded-full border border-emerald/40 px-2 py-0.5 text-[10px] uppercase tracking-wide text-emerald">IDEMPOTENT REPLAY (0 tUSD8)</span> : null}
+          </span>
           <button type="button" onClick={() => copy('stream')} className="inline-flex items-center gap-1 text-slate-400">
             <Copy size={12} /> {copied === 'stream' ? 'Copied' : 'Copy'}
           </button>
@@ -194,6 +200,7 @@ function chainRow(event: ChainEvent): LedgerRow {
     txHash: event.txHash || '',
     amount: event.amount && event.amount !== '0' ? event.amount : undefined,
     block: event.blockNumber,
+    taskId: event.taskId,
     status: eventStatus(event.event),
   };
 }
@@ -225,6 +232,7 @@ function mergeRows(chain: LedgerRow[], live: LedgerRow[]) {
       kind: row.kind || existing.kind,
       block: row.block || existing.block,
       amount: row.amount || existing.amount,
+      taskId: row.taskId || existing.taskId,
       txHash: existing.txHash,
     });
   }

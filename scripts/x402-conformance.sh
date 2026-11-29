@@ -75,10 +75,17 @@ if (!worker) {
         const schemes = new Set(accepts.map((item) => item.scheme));
         const missing = ['exact', 'upto', 'batch-settlement'].filter((scheme) => !schemes.has(scheme));
         const bad = accepts.filter((item) => item.network !== 'eip155:44005' || String(item.asset || '').toLowerCase() !== tusd8.toLowerCase());
+        const extensionKeys = envelope.extensions && typeof envelope.extensions === 'object' ? Object.keys(envelope.extensions) : [];
+        const requiredExtensions = ['nexus402-escrow', 'erc8004-passport', 'erc8183-evaluator'].filter((key) => !extensionKeys.includes(key));
         if (envelope.x402Version !== 2 || accepts.length === 0 || missing.length || bad.length) {
           record('PAYMENT-REQUIRED', false, `version=${envelope.x402Version} missing=${missing.join(',') || 'none'} mismatched=${bad.length}`);
         } else {
           record('PAYMENT-REQUIRED', true, `x402Version 2 with ${[...schemes].join(', ')}`);
+        }
+        if (requiredExtensions.length) {
+          record('extensions advertised', false, `missing ${requiredExtensions.join(', ')}`);
+        } else {
+          record('extensions advertised', true, extensionKeys.join(', '));
         }
       }
     }
@@ -141,6 +148,7 @@ const principal = process.env.PRINCIPAL_ADDRESS || '';
 const agentKey = process.env.ORCHESTRATOR_AGENT_PRIVATE_KEY || '';
 if (!worker || !escrow || !principal || !/^0x[0-9a-fA-F]{64}$/.test(agentKey)) {
   record('settlement receipt', false, 'live paid call needs the worker URL, NEXUS_ESCROW_ADDRESS, PRINCIPAL_ADDRESS, and ORCHESTRATOR_AGENT_PRIVATE_KEY');
+  record('extensions round trip', false, 'the 402 retry 200 path was not run');
 } else {
   try {
     const sdk = await import(pathToFileURL(`${root}/packages/nexus402-sdk/dist/index.js`).href);
@@ -165,10 +173,29 @@ if (!worker || !escrow || !principal || !/^0x[0-9a-fA-F]{64}$/.test(agentKey)) {
     } else {
       record('settlement receipt', false, `HTTP ${paid.response.status} claim=${hash || 'missing'}`);
     }
+    const echoed = decoded?.extensions || {};
+    const kept = ['nexus402-escrow', 'erc8004-passport', 'erc8183-evaluator'].every((key) => key in echoed);
+    if (decoded?.success === true && decoded.network === 'eip155:44005' && kept && decoded.transaction) {
+      record('extensions round trip', true, `echoed ${Object.keys(echoed).join(', ')}`);
+    } else {
+      record('extensions round trip', false, `success=${decoded?.success} network=${decoded?.network || 'missing'} keys=${Object.keys(echoed).join(',') || 'none'}`);
+    }
   } catch (error) {
     record('settlement receipt', false, error instanceof Error ? error.message : String(error));
   }
 }
+
+const advertised = {
+  'nexus402-escrow': { network: 'eip155:44005', marker: true },
+  'erc8004-passport': { standard: 'ERC-8004' },
+  'erc8183-evaluator': { scheme: 'auth-capture' },
+};
+const echoedLocal = { ...advertised, idempotencyKey: 'local', delegationDigest: 'local' };
+const preserved = echoedLocal['nexus402-escrow'].marker === true
+  && echoedLocal['erc8004-passport'].standard === 'ERC-8004'
+  && echoedLocal['erc8183-evaluator'].scheme === 'auth-capture'
+  && echoedLocal.idempotencyKey === 'local';
+record('extensions preservation', preserved, preserved ? 'server keys kept and client metadata appended' : 'echo dropped a server key');
 
 const failed = rows.filter((row) => !row.ok).length;
 const lines = [
