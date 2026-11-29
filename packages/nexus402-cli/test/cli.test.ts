@@ -1,10 +1,12 @@
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { program } from '../src/index';
 import { canonicalJSON, sha256Hex } from '../src/jcs';
+import { validatePolicy } from '../src/policy';
 
 let server: Server;
 let base = '';
@@ -96,6 +98,18 @@ describe('nexus402 cli', () => {
       console.log = log;
     }
     expect(lines.join('\n')).toContain('on-chain check skipped');
+  });
+
+  it('accepts the repo policy and rejects a contradictory one', () => {
+    const root = fileURLToPath(new URL('../../../nexus402.policy.yaml', import.meta.url));
+    const good = validatePolicy(readFileSync(root, 'utf8'));
+    expect(good).toEqual([]);
+    const badPath = fileURLToPath(new URL('./fixtures/contradictory.policy.yaml', import.meta.url));
+    const bad = validatePolicy(readFileSync(badPath, 'utf8'));
+    expect(bad.join('\n')).toMatch(/above defaults.maxPerTaskTusd8/);
+    expect(bad.join('\n')).toMatch(/hourlyLimitTusd8/);
+    expect(bad.join('\n')).toMatch(/unsupported scheme/);
+    expect(bad.join('\n')).toMatch(/EIP-55/);
   });
 
   it('refuses to pay without a session key', async () => {

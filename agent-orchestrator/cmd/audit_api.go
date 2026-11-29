@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,11 +38,16 @@ func (s *Server) recordAudit(job *types.TaskJob) {
 	if event == "" {
 		return
 	}
-	_, _ = s.auditLog.Append(event, "orchestrator", job.TaskId, map[string]string{
+	entry, err := s.auditLog.Append(event, "orchestrator", job.TaskId, map[string]string{
 		"event":  job.Event,
 		"status": job.Status,
 		"id":     job.ID,
 	})
+	if err == nil && s.db != nil {
+		if raw, marshalErr := json.Marshal(entry); marshalErr == nil {
+			_ = s.db.Put("audit", entry.ID, string(raw))
+		}
+	}
 }
 
 func auditEvent(job *types.TaskJob) string {
@@ -54,6 +60,8 @@ func auditEvent(job *types.TaskJob) string {
 		return "session.rotated"
 	case job.Event == "DRAIN_COMPLETE":
 		return "drain.complete"
+	case job.Event == "LEDGER_DRIFT_DETECTED":
+		return "ledger.drift"
 	case job.Event == "SESSION_REVOKED" || job.Status == "BLOCKED_REVOKED":
 		return "session.revoked"
 	case job.Status == "SETTLED" || job.Status == "REFUNDED" || job.Status == "REJECTED":

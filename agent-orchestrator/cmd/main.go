@@ -26,7 +26,10 @@ import (
 	"github.com/nexus402/agent-orchestrator/pkg/audit"
 	"github.com/nexus402/agent-orchestrator/pkg/discovery"
 	"github.com/nexus402/agent-orchestrator/pkg/keys"
+	"github.com/nexus402/agent-orchestrator/pkg/policy"
+	"github.com/nexus402/agent-orchestrator/pkg/reconcile"
 	"github.com/nexus402/agent-orchestrator/pkg/sandbox"
+	"github.com/nexus402/agent-orchestrator/pkg/store"
 	"github.com/nexus402/agent-orchestrator/pkg/tracing"
 	"github.com/nexus402/agent-orchestrator/pkg/types"
 	"github.com/nexus402/agent-orchestrator/pkg/webhooks"
@@ -36,36 +39,45 @@ import (
 var sseHeartbeat = 15 * time.Second
 
 type Server struct {
-	aevumClient    *aevum.Client
-	x402Client     *x402.Client
-	jobsChan       chan *types.TaskJob
-	jobsMu         sync.RWMutex
-	jobsHistory    []*types.TaskJob
-	hourlySpent    *big.Int
-	hourlyLimit    *big.Int
-	perTaskCap     *big.Int
-	events         *eventHub
-	stop           chan struct{}
-	acceptMu       sync.Mutex
-	workers        sync.WaitGroup
-	sandboxEnabled bool
-	sandboxLimit   *sandbox.Limiter
-	watchdog       *aevum.Watchdog
-	directory      *discovery.Directory
-	chainLedger    []aevum.ChainLedgerEntry
-	receipts       map[string]x402.ReceiptDocument
-	receiptOrder   []string
-	receiptMu      sync.RWMutex
-	webhooks       *webhooks.Registry
-	guard          *anomaly.Guard
-	estimateStub   *estimateStub
-	rotator        *keys.Rotator
-	auditLog       *audit.Chain
-	sessionCheck   func(ctx context.Context, agent common.Address) (bool, error)
+	aevumClient     *aevum.Client
+	x402Client      *x402.Client
+	jobsChan        chan *types.TaskJob
+	jobsMu          sync.RWMutex
+	jobsHistory     []*types.TaskJob
+	hourlySpent     *big.Int
+	hourlyLimit     *big.Int
+	perTaskCap      *big.Int
+	events          *eventHub
+	stop            chan struct{}
+	acceptMu        sync.Mutex
+	workers         sync.WaitGroup
+	sandboxEnabled  bool
+	sandboxLimit    *sandbox.Limiter
+	watchdog        *aevum.Watchdog
+	directory       *discovery.Directory
+	chainLedger     []aevum.ChainLedgerEntry
+	receipts        map[string]x402.ReceiptDocument
+	receiptOrder    []string
+	receiptMu       sync.RWMutex
+	webhooks        *webhooks.Registry
+	guard           *anomaly.Guard
+	estimateStub    *estimateStub
+	rotator         *keys.Rotator
+	auditLog        *audit.Chain
+	policy          *policy.Engine
+	sessionCheck    func(ctx context.Context, agent common.Address) (bool, error)
+	db              *store.DB
+	chainHydrated   bool
+	reconcileReport reconcile.Report
+	reconcileStub   []reconcile.ChainEvent
 }
 
 func main() {
 	_ = godotenv.Load()
+	if envBool("NEXUS_POLICY_STANDALONE") {
+		runPolicyStandalone()
+		return
+	}
 
 	rpcURL := getEnv("AEVUM_RPC_URL", "https://rpc-test.qday.info")
 	rpcFallback := os.Getenv("AEVUM_RPC_FALLBACK_URL")
@@ -120,7 +132,10 @@ func main() {
 		guard:          guard,
 		rotator:        rotator,
 		auditLog:       audit.New(os.Getenv("AUDIT_LOG_PATH")),
+		policy:         loadPolicy(),
+		db:             openLedger(os.Getenv("NEXUS_DB_PATH")),
 	}
+	server.x402Client.BeforeLock = server.beforeLock
 	hydrateCtx, hydrateCancel := context.WithTimeout(context.Background(), 45*time.Second)
 	chainLedger, hydrateErr := aevumClient.HydrateLedger(hydrateCtx)
 	hydrateCancel()
@@ -131,6 +146,8 @@ func main() {
 		log.Printf("Hydrated %d on-chain escrow events", len(chainLedger))
 	}
 	server.chainLedger = chainLedger
+	server.chainHydrated = hydrateErr == nil
+	server.loadDurable()
 
 	workerURLs := getEnv("WORKER_URLS", workerURL)
 	refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -151,7 +168,7 @@ func main() {
 	router.Use(cors.New(cors.Config{
 		AllowOrigins:     allowedOrigins(),
 		AllowMethods:     []string{"GET", "POST", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Accept"},
+		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
 		ExposeHeaders:    []string{"Content-Length"},
 		AllowCredentials: false,
 		MaxAge:           12 * time.Hour,
@@ -167,6 +184,12 @@ func main() {
 	router.GET("/api/ledger/onchain", server.handleOnchainLedger)
 	router.GET("/api/ledger/export", server.handleLedgerExport)
 	router.POST("/api/webhooks/register", publicGate, server.handleRegisterWebhook)
+	router.GET("/api/webhooks/dlq", server.handleWebhookDLQ)
+	router.POST("/api/webhooks/dlq/:id/replay", server.handleWebhookReplay)
+	router.GET("/api/policy/active", server.handlePolicyActive)
+	router.POST("/api/policy/evaluate", server.handlePolicyEvaluate)
+	router.GET("/api/reconcile/report", server.handleReconcileReport)
+	router.POST("/api/reconcile/run", server.handleReconcileRun)
 	router.GET("/api/receipts/:taskId", server.handleReceipt)
 	router.POST("/api/replay/verify", server.handleReplay)
 	router.GET("/api/traces/:taskId", server.handleTrace)
@@ -225,6 +248,7 @@ func (s *Server) workerRoutine(id int) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		err := s.x402Client.ExecuteTask(ctx, job)
 		cancel()
+		s.releasePolicyHold(job)
 
 		s.jobsMu.Lock()
 		if err != nil {
@@ -279,6 +303,7 @@ func (s *Server) handleTelemetry(c *gin.Context) {
 		PerTaskLimit:     s.perTaskCap,
 		ChainID:          44005,
 		Network:          "QDay Aevum Testnet",
+		Storage:          storageLabel(s.db),
 	})
 }
 
@@ -366,6 +391,9 @@ func (s *Server) markFailed(job *types.TaskJob, err error) {
 		job.Status = "BLOCKED_REVOKED"
 	case strings.Contains(err.Error(), "504"):
 		job.Status = "AWAITING_REFUND"
+	case strings.Contains(err.Error(), "policy denied"):
+		job.Status = "POLICY_DENIED"
+		job.Event = "POLICY_DENIED"
 	case strings.Contains(err.Error(), "ANOMALY_PRICE_SPIKE"):
 		job.Status = "BLOCKED"
 		job.Event = "ANOMALY_PRICE_SPIKE"
@@ -455,6 +483,7 @@ func (s *Server) runDirect(job *types.TaskJob) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	err := s.x402Client.ExecuteTask(ctx, job)
 	cancel()
+	s.releasePolicyHold(job)
 	s.jobsMu.Lock()
 	if err != nil {
 		s.markFailed(job, err)
@@ -678,6 +707,7 @@ func (s *Server) runVelocity() {
 }
 
 func (s *Server) publishJob(job *types.TaskJob) {
+	s.saveJob(job)
 	s.events.broadcast(job)
 	if s.webhooks != nil {
 		s.webhooks.Dispatch(job)
@@ -695,12 +725,13 @@ func (s *Server) handleRegisterWebhook(c *gin.Context) {
 		URL    string   `json:"url"`
 		Secret string   `json:"secret"`
 		Events []string `json:"events"`
+		Format string   `json:"format"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if err := s.webhooks.Register(body.URL, body.Secret, body.Events); err != nil {
+	if err := s.webhooks.RegisterFormatted(body.URL, body.Secret, body.Events, body.Format); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}

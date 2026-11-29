@@ -5,6 +5,7 @@ import { createGaslessNexusClient, createNexusClient, DEFAULT_BUNDLER_URL } from
 import { isAddress, type Hex } from 'viem';
 import { escrowAddress, EXPLORER, identityAbi, identityAddress, publicClient, reputationAbi } from './chain.js';
 import { canonicalJSON, sha256Hex } from './jcs.js';
+import { validatePolicy } from './policy.js';
 
 export const program = new Command();
 program.name('nexus402').description('Inspect and pay Nexus402 workers on QDay Aevum Testnet');
@@ -166,6 +167,19 @@ program
     const mined = await chain.getTransactionReceipt({ hash: tx as Hex });
     console.log(`on-chain status ${mined.status} block ${mined.blockNumber.toString()}`);
     console.log(`${EXPLORER}/tx/${tx}`);
+  });
+
+const policyCommand = program.command('policy').description('Check a Nexus402 policy file');
+policyCommand
+  .command('validate')
+  .argument('<path>')
+  .action(async (file: string) => {
+    const errors = validatePolicy(readFileSync(file, 'utf8'));
+    if (errors.length > 0) {
+      for (const error of errors) console.error(error);
+      throw new Error(errors.join('; '));
+    }
+    console.log(`policy ok ${file}`);
   });
 
 const entry = process.argv[1];

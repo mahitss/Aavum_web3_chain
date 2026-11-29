@@ -56,6 +56,7 @@ type TaskJob struct {
 	IdempotencyKey      string         `json:"idempotency_key,omitempty"`
 	IdempotentReplay    bool           `json:"idempotent_replay,omitempty"`
 	BypassLocalCap      bool           `json:"-"`
+	PolicyHold          bool           `json:"-"`
 	Trace               *tracing.Trace `json:"-"`
 	CreatedAt           time.Time      `json:"created_at"`
 	SettledAt           time.Time      `json:"settled_at,omitempty"`
@@ -98,4 +99,5 @@ type TelemetryStats struct {
 	PerTaskLimit     *big.Int `json:"per_task_limit"`
 	ChainID          int64    `json:"chain_id"`
 	Network          string   `json:"network"`
+	Storage          string   `json:"storage,omitempty"`
 }

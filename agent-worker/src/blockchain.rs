@@ -419,6 +419,14 @@ impl BlockchainClient {
         ))
     }
 
+    pub async fn head_block(&self) -> Result<u64, BlockchainError> {
+        self.contract
+            .provider()
+            .get_block_number()
+            .await
+            .map_err(|error| BlockchainError::RpcError(error.to_string()))
+    }
+
     pub async fn load_tab(&self, tab_id: [u8; 32]) -> Result<LoadedTab, BlockchainError> {
         let returned = self
             .contract

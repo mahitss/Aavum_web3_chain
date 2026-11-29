@@ -14,28 +14,45 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nexus402/agent-orchestrator/pkg/types"
 	"github.com/nexus402/agent-orchestrator/pkg/x402"
 )
 
 var allowedEvents = map[string]bool{
-	"SETTLED":             true,
-	"REFUNDED":            true,
-	"REJECTED":            true,
-	"SESSION_REVOKED":     true,
-	"SESSION_KEY_ROTATED": true,
-	"DRAIN_COMPLETE":      true,
+	"SETTLED":               true,
+	"REFUNDED":              true,
+	"REJECTED":              true,
+	"SESSION_REVOKED":       true,
+	"SESSION_KEY_ROTATED":   true,
+	"DRAIN_COMPLETE":        true,
+	"ORG_VAULT_PAUSED":      true,
+	"ANOMALY_PRICE_SPIKE":   true,
+	"EVALUATOR_SLASHED":     true,
+	"LOW_GAS_RUNWAY":        true,
+	"LEDGER_DRIFT_DETECTED": true,
+}
+
+var highSeverity = map[string]bool{
+	"ORG_VAULT_PAUSED":      true,
+	"ANOMALY_PRICE_SPIKE":   true,
+	"EVALUATOR_SLASHED":     true,
+	"SESSION_KEY_ROTATED":   true,
+	"LOW_GAS_RUNWAY":        true,
+	"LEDGER_DRIFT_DETECTED": true,
 }
 
 type Subscription struct {
 	URL    string
 	Secret string
 	Events map[string]bool
+	Format string
 }
 
 type Registry struct {
 	mu           sync.Mutex
 	subs         []Subscription
+	dlq          []deadLetter
 	allowPrivate bool
 	client       *http.Client
 	backoff      time.Duration
@@ -50,6 +67,17 @@ func New(allowPrivate bool) *Registry {
 }
 
 func (r *Registry) Register(rawURL, secret string, events []string) error {
+	return r.RegisterFormatted(rawURL, secret, events, "raw")
+}
+
+func (r *Registry) RegisterFormatted(rawURL, secret string, events []string, format string) error {
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format == "" {
+		format = "raw"
+	}
+	if format != "raw" && format != "slack" && format != "discord" {
+		return fmt.Errorf("webhook format must be raw, slack, or discord")
+	}
 	if strings.TrimSpace(secret) == "" {
 		return fmt.Errorf("webhook secret is required")
 	}
@@ -67,7 +95,7 @@ func (r *Registry) Register(rawURL, secret string, events []string) error {
 		return fmt.Errorf("at least one webhook event is required")
 	}
 	r.mu.Lock()
-	r.subs = append(r.subs, Subscription{URL: rawURL, Secret: secret, Events: selected})
+	r.subs = append(r.subs, Subscription{URL: rawURL, Secret: secret, Events: selected, Format: format})
 	r.mu.Unlock()
 	return nil
 }
@@ -99,50 +127,97 @@ func (r *Registry) Dispatch(job *types.TaskJob) {
 		if !sub.Events[event] {
 			continue
 		}
-		go r.deliver(sub, canonical)
+		go r.deliver(sub, uuid.NewString(), event, payload, canonical, 3)
 	}
 }
 
-func (r *Registry) deliver(sub Subscription, canonical string) {
-	mac := hmac.New(sha256.New, []byte(sub.Secret))
-	_, _ = mac.Write([]byte(canonical))
-	signature := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+func (r *Registry) deliver(sub Subscription, eventID, event string, payload map[string]string, canonical string, attempts int) {
+	body, err := wireBody(sub.Format, event, payload, canonical)
+	if err != nil {
+		r.pushDLQ(deadLetter{ID: eventID, TargetURL: sub.URL, Payload: canonical, Format: sub.Format, Secret: sub.Secret, Event: event, Error: err.Error(), Attempts: attempts})
+		return
+	}
 	delay := r.backoff
 	if delay <= 0 {
 		delay = 200 * time.Millisecond
 	}
-	for attempt := 0; attempt < 3; attempt++ {
-		request, err := http.NewRequest(http.MethodPost, sub.URL, bytes.NewReader([]byte(canonical)))
-		if err != nil {
+	var lastStatus int
+	var lastErr string
+	for attempt := 0; attempt < attempts; attempt++ {
+		lastStatus, lastErr = r.postOnce(sub.URL, sub.Secret, body)
+		if lastErr == "" && lastStatus >= 200 && lastStatus < 300 {
 			return
 		}
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Nexus402-Signature", signature)
-		response, err := r.client.Do(request)
-		if err == nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
-			response.Body.Close()
-			if response.StatusCode >= 200 && response.StatusCode < 300 {
-				return
-			}
-		}
-		if attempt == 2 {
-			return
+		if attempt == attempts-1 {
+			break
 		}
 		time.Sleep(delay)
 		delay *= 2
 	}
+	r.pushDLQ(deadLetter{
+		ID:         eventID,
+		TargetURL:  sub.URL,
+		Payload:    canonical,
+		LastStatus: lastStatus,
+		Error:      lastErr,
+		Attempts:   attempts,
+		Format:     sub.Format,
+		Secret:     sub.Secret,
+		Event:      event,
+	})
+}
+
+func wireBody(format, event string, payload map[string]string, canonical string) (string, error) {
+	if !highSeverity[event] || format == "" || format == "raw" {
+		return canonical, nil
+	}
+	switch format {
+	case "slack":
+		return FormatSlack(event, payload)
+	case "discord":
+		return FormatDiscord(event, payload)
+	default:
+		return canonical, nil
+	}
+}
+
+func (r *Registry) postOnce(target, secret, body string) (int, string) {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(body))
+	signature := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	request, err := http.NewRequest(http.MethodPost, target, bytes.NewReader([]byte(body)))
+	if err != nil {
+		return 0, err.Error()
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Nexus402-Signature", signature)
+	response, err := r.client.Do(request)
+	if err != nil {
+		return 0, err.Error()
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+	response.Body.Close()
+	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		return response.StatusCode, ""
+	}
+	return response.StatusCode, fmt.Sprintf("HTTP %d", response.StatusCode)
 }
 
 func TerminalEvent(job *types.TaskJob) string {
 	if job == nil {
 		return ""
 	}
+	switch job.Event {
+	case "ORG_VAULT_PAUSED", "ANOMALY_PRICE_SPIKE", "EVALUATOR_SLASHED", "SESSION_KEY_ROTATED", "LOW_GAS_RUNWAY":
+		return job.Event
+	}
 	switch {
 	case job.Event == "EVALUATOR_REJECTED" || job.Status == "REJECTED":
 		return "REJECTED"
 	case job.Status == "REFUNDED" || job.Event == "TASK_REFUNDED":
 		return "REFUNDED"
+	case job.Event == "LEDGER_DRIFT_DETECTED":
+		return "LEDGER_DRIFT_DETECTED"
 	case job.Event == "SESSION_KEY_ROTATED":
 		return "SESSION_KEY_ROTATED"
 	case job.Event == "DRAIN_COMPLETE":

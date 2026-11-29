@@ -2,6 +2,7 @@ mod blockchain;
 mod compute;
 mod entitlement;
 mod facilitator;
+mod durable;
 mod idempotency;
 mod protocol;
 mod rpc_failover;
@@ -53,6 +54,7 @@ pub struct AppState {
     counters: Counters,
     pub tabs: voucher::TabBook,
     pub replays: idempotency::Store,
+    pub durable: Option<std::sync::Arc<durable::Durable>>,
 }
 
 static REQUEST_IDS: AtomicU64 = AtomicU64::new(1);
@@ -85,6 +87,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Worker Address: {}", blockchain.worker_address());
     info!("Target Escrow Contract: {}", blockchain.escrow_address());
 
+    let db_path = std::env::var("NEXUS_WORKER_DB_PATH").unwrap_or_else(|_| "./data/worker.db".to_string());
+    let durable_db = durable::Durable::open(&db_path).expect("NEXUS_WORKER_DB_PATH must be a writable SQLite file");
+    let durable_db = std::sync::Arc::new(durable_db);
     let state = Arc::new(AppState {
         blockchain,
         inflight: RwLock::new(HashSet::new()),
@@ -99,8 +104,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             latency_ms: AtomicU64::new(0),
         },
         tabs: Mutex::new(HashMap::new()),
-        replays: idempotency::Store::new(),
+        replays: idempotency::Store::with_db(std::sync::Arc::clone(&durable_db)),
+        durable: Some(std::sync::Arc::clone(&durable_db)),
     });
+    voucher::hydrate_tabs(&durable_db, &state.tabs);
+    if let Ok(head) = state.blockchain.head_block().await {
+        let _ = voucher::recover_due_vouchers(&state, head).await;
+    }
 
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(allowed_origins()))

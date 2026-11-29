@@ -31,10 +31,11 @@ type Client struct {
 	hourlyLimit *big.Int
 	perTaskCap  *big.Int
 
-	mu     sync.Mutex
-	spent  *big.Int
-	Notify func(*types.TaskJob)
-	Guard  *anomaly.Guard
+	mu         sync.Mutex
+	spent      *big.Int
+	Notify     func(*types.TaskJob)
+	Guard      *anomaly.Guard
+	BeforeLock func(job *types.TaskJob, challenge *types.PaymentChallenge) error
 }
 
 func NewClient(workerURL string, aevumClient *aevum.Client, perTaskCap *big.Int, hourlyLimit *big.Int) *Client {
@@ -118,6 +119,14 @@ func (c *Client) ExecuteTask(ctx context.Context, job *types.TaskJob) error {
 			return err
 		}
 		reserved = true
+	}
+	if !alreadyLocked && c.BeforeLock != nil {
+		if err := c.BeforeLock(job, challenge); err != nil {
+			if reserved {
+				c.release(challenge.Amount)
+			}
+			return err
+		}
 	}
 	if job.Scheme == "batch-settlement" {
 		return c.settleOneVoucher(ctx, job, challenge, reqBody, computeURL, reserved)

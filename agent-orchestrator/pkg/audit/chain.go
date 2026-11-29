@@ -95,6 +95,15 @@ func (c *Chain) Append(eventType, actor, taskID string, payload any) (Entry, err
 	return entry, nil
 }
 
+func (c *Chain) Restore(entries []Entry) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = append([]Entry(nil), entries...)
+}
+
 func (c *Chain) Entries(limit int) []Entry {
 	c.mu.Lock()
 	defer c.mu.Unlock()

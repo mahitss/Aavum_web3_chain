@@ -211,6 +211,7 @@ func (s *Server) storeReceipt(doc x402.ReceiptDocument) {
 	}
 	s.receipts[strings.ToLower(doc.TaskID)] = doc
 	s.keepReceipt(strings.ToLower(doc.TaskID))
+	s.saveReceipt(doc)
 }
 
 func (s *Server) keepReceipt(id string) {

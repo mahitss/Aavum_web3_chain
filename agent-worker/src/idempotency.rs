@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::http::{HeaderMap, StatusCode};
@@ -35,6 +35,7 @@ pub struct SettledRecord<'a> {
 
 pub struct Store {
     inner: Mutex<Inner>,
+    durable: Option<Arc<crate::durable::Durable>>,
 }
 
 struct Inner {
@@ -51,7 +52,33 @@ impl Store {
                 by_key: HashMap::new(),
                 by_task: HashMap::new(),
             }),
+            durable: None,
         }
+    }
+
+    pub fn with_db(db: Arc<crate::durable::Durable>) -> Self {
+        let mut store = Self::new();
+        if let Ok(saved) = db.replays() {
+            let mut guard = store.inner.lock().unwrap_or_else(|err| err.into_inner());
+            for replay in saved {
+                let map_key = cache_key(&replay.payer, &replay.key);
+                let record = Record {
+                    task_id: normalize_task(&replay.task_id),
+                    body: replay.body,
+                    result: replay.result,
+                    result_hash: replay.result_hash,
+                    payment_response: replay.payment_response,
+                    claim_tx: replay.claim_tx,
+                    payer: replay.payer,
+                    stored: SystemTime::UNIX_EPOCH + Duration::from_secs(replay.stored_unix),
+                };
+                guard.by_task.insert(record.task_id.clone(), map_key.clone());
+                guard.by_key.insert(map_key.clone(), record);
+                guard.order.push_back(map_key);
+            }
+        }
+        store.durable = Some(db);
+        store
     }
 
     pub fn replay(&self, headers: &HeaderMap) -> Option<Response> {
@@ -72,6 +99,10 @@ impl Store {
             return;
         }
         expire(&mut guard, SystemTime::now());
+        let stored_unix = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|value| value.as_secs())
+            .unwrap_or(0);
         let record = Record {
             task_id: normalize_task(settled.task_id),
             body: settled.body.to_vec(),
@@ -79,8 +110,19 @@ impl Store {
             result_hash: settled.result_hash.to_string(),
             payment_response: settled.payment_response.to_string(),
             claim_tx: settled.claim_tx.to_string(),
-            payer,
+            payer: payer.clone(),
             stored: SystemTime::now(),
+        };
+        let replay = crate::durable::SavedReplay {
+            payer,
+            key,
+            task_id: record.task_id.clone(),
+            body: record.body.clone(),
+            result: record.result.clone(),
+            result_hash: record.result_hash.clone(),
+            payment_response: record.payment_response.clone(),
+            claim_tx: record.claim_tx.clone(),
+            stored_unix,
         };
         guard.by_task.insert(record.task_id.clone(), map_key.clone());
         guard.by_key.insert(map_key.clone(), record);
@@ -91,6 +133,10 @@ impl Store {
                     guard.by_task.remove(&removed.task_id);
                 }
             }
+        }
+        drop(guard);
+        if let Some(db) = &self.durable {
+            let _ = db.save_replay(&replay);
         }
     }
 

@@ -1,0 +1,35 @@
+# Invalid on purpose: the web_brief quote is above the default cap and the hourly cap,
+# one scheme is unknown, and the allowlist address is not EIP-55.
+defaults:
+  maxPerTaskTusd8: 1.00
+  minReliabilityBps: 8000
+  requireErc8004Passport: false
+  requireEvaluatorAboveTusd8: 0.50
+serviceRules:
+  web_brief:
+    maxQuoteTusd8: 3.00
+    allowedSchemes: [exact]
+    requireEvaluator: false
+  ai_synthesis:
+    maxQuoteTusd8: 1.00
+    allowedSchemes: [nope]
+    requireEvaluator: false
+  chain_audit:
+    maxQuoteTusd8: 1.00
+    allowedSchemes: [exact]
+    requireEvaluator: false
+  deep_due_diligence:
+    maxQuoteTusd8: 1.00
+    allowedSchemes: [exact]
+    requireEvaluator: false
+workerAllowlist:
+  - 0x52908400098527886e0f7030069857d2e4169ee7
+workerDenylist: []
+rateLimits:
+  maxRequestsPerMinute:
+    web_brief: 10
+    ai_synthesis: 10
+    chain_audit: 10
+    deep_due_diligence: 10
+  maxConcurrentEscrows: 2
+hourlyLimitTusd8: 0.25

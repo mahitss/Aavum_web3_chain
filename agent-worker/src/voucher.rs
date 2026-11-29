@@ -153,7 +153,7 @@ pub async fn accept(
             latest: None,
         });
     }
-    let calls = {
+    let (calls, stored_sig, agent) = {
         let mut book = state.tabs.lock().unwrap_or_else(|err| err.into_inner());
         let Some(tab) = book.get_mut(&tab_id) else {
             return bad("tab is closed".into());
@@ -177,13 +177,14 @@ pub async fn accept(
         tab.last_cumulative = cumulative;
         tab.last_nonce = payment.nonce;
         tab.calls += 1;
+        let signature_bytes = stored.clone();
         tab.latest = Some(StoredVoucher {
             cumulative,
             nonce: payment.nonce,
             valid_before: payment.valid_before,
             signature: stored,
         });
-        tab.calls
+        (tab.calls, signature_bytes, tab.agent)
     };
 
     let mut request = payload.clone();
@@ -207,6 +208,23 @@ pub async fn accept(
         tokio::spawn(async move {
             let _ = settle_tab(&background, tab_copy).await;
         });
+    }
+    if let Some(db) = &state.durable {
+        let saved = crate::durable::SavedVoucher {
+            tab_id: format!("0x{}", hex::encode(tab_id)),
+            cumulative,
+            nonce: payment.nonce,
+            valid_before: payment.valid_before,
+            signature: format!("0x{}", hex::encode(stored_sig)),
+            agent: format!("{agent}"),
+        };
+        if let Err(err) = db.save_voucher(&saved) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": err})),
+            )
+                .into_response();
+        }
     }
     let result_hash = hash_bytes(output.as_bytes());
     let body = ComputeResponse {
@@ -277,7 +295,72 @@ async fn settle_tab(state: &Arc<crate::AppState>, tab_id: [u8; 32]) -> Result<St
         .map_err(|err| err.to_string())?;
     let mut book = state.tabs.lock().unwrap_or_else(|err| err.into_inner());
     book.remove(&tab_id);
+    if let Some(db) = &state.durable {
+        let _ = db.remove_voucher(&format!("0x{}", hex::encode(tab_id)));
+    }
     Ok(tx)
+}
+
+pub fn hydrate_tabs(db: &crate::durable::Durable, tabs: &TabBook) {
+    let Ok(saved) = db.vouchers() else {
+        return;
+    };
+    let mut book = tabs.lock().unwrap_or_else(|err| err.into_inner());
+    for voucher in saved {
+        let Ok(tab_id) = decode_word(&voucher.tab_id) else {
+            continue;
+        };
+        let Ok(agent) = voucher.agent.parse::<Address>() else {
+            continue;
+        };
+        let Ok(signature) = hex::decode(voucher.signature.trim_start_matches("0x")) else {
+            continue;
+        };
+        book.insert(
+            tab_id,
+            OpenTab {
+                deposit: voucher.cumulative,
+                agent,
+                last_cumulative: voucher.cumulative,
+                last_nonce: voucher.nonce.saturating_sub(1),
+                calls: 1,
+                latest: Some(StoredVoucher {
+                    cumulative: voucher.cumulative,
+                    nonce: voucher.nonce,
+                    valid_before: voucher.valid_before,
+                    signature,
+                }),
+            },
+        );
+    }
+}
+
+pub async fn recover_due_vouchers(state: &Arc<crate::AppState>, head: u64) -> Vec<String> {
+    let Some(db) = &state.durable else {
+        return Vec::new();
+    };
+    let Ok(saved) = db.vouchers() else {
+        return Vec::new();
+    };
+    let mut settled = Vec::new();
+    for voucher in saved {
+        if !crate::durable::voucher_due(voucher.valid_before, head) {
+            continue;
+        }
+        let Ok(tab_id) = decode_word(&voucher.tab_id) else {
+            continue;
+        };
+        if let Ok(loaded) = state.blockchain.load_tab(tab_id).await {
+            if !loaded.open {
+                let _ = db.remove_voucher(&voucher.tab_id);
+                continue;
+            }
+        }
+        if let Ok(tx) = settle_tab(state, tab_id).await {
+            settled.push(tx);
+        }
+    }
+    settled
 }
 
 fn bad(error: String) -> axum::response::Response {

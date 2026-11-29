@@ -20,3 +20,4 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "1.0"
+rusqlite = { version = "0.31", features = ["bundled"] }

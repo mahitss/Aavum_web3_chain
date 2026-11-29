@@ -1,0 +1,44 @@
+# Nexus402 policy-as-code.
+# Amounts are human tUSD8. tUSD8 has 6 decimals, so the engine converts
+# 2.00 tUSD8 into 2000000 base units. Do not write base units in this file.
+# Precedence at evaluation time: Denylist, OrgPause, RateLimit, ServiceRule, Defaults.
+
+defaults:
+  maxPerTaskTusd8: 2.00
+  minReliabilityBps: 8000
+  requireErc8004Passport: false
+  # Quotes strictly above this human tUSD8 amount attach an evaluator.
+  requireEvaluatorAboveTusd8: 1.00
+
+serviceRules:
+  web_brief:
+    maxQuoteTusd8: 0.50
+    allowedSchemes: [exact, upto]
+    requireEvaluator: false
+  ai_synthesis:
+    maxQuoteTusd8: 1.00
+    allowedSchemes: [exact, upto, auth-capture]
+    requireEvaluator: false
+  chain_audit:
+    maxQuoteTusd8: 1.50
+    allowedSchemes: [exact, auth-capture]
+    requireEvaluator: false
+  deep_due_diligence:
+    maxQuoteTusd8: 2.00
+    allowedSchemes: [exact, upto, batch-settlement, auth-capture]
+    requireEvaluator: true
+
+# EVM addresses must be EIP-55. ERC-8004 passport IDs are decimal or erc8004:<id>.
+workerAllowlist: []
+workerDenylist: []
+
+rateLimits:
+  maxRequestsPerMinute:
+    web_brief: 60
+    ai_synthesis: 30
+    chain_audit: 20
+    deep_due_diligence: 10
+  maxConcurrentEscrows: 8
+
+# Optional hourly ceiling, same human tUSD8 unit. A service quote above this is invalid.
+hourlyLimitTusd8: 10.00
