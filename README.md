@@ -144,6 +144,16 @@ print(paid.payment.task_id)
 print(paid.data)
 ```
 
+## Monetize Any API in 3 Lines
+
+An existing Next.js or Express route can charge tUSD8 without a gas wallet. The paywall delegates verification and settlement to the facilitator. The full steps are in [docs/SELLER_GUIDE.md](docs/SELLER_GUIDE.md).
+
+```ts
+import { withNexusPaywall } from '@nexus402/middleware';
+const pay = { facilitatorUrl, payTo, amountTusd8: '250000', scheme: 'exact' as const, serviceName: 'web_brief' };
+export const POST = withNexusPaywall(async () => Response.json({ result: 'paid brief' }), pay);
+```
+
 ## Turnkey Quickstart
 
 ### Prerequisites

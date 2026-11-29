@@ -14,6 +14,14 @@ ORCHESTRATOR_URL="${ORCHESTRATOR_URL:-http://127.0.0.1:8081}"
 EXPLORER="${AEVUM_EXPLORER_URL:-https://explorer-test.qday.info}"
 REPORT="${ROOT}/docs/BENCHMARK_REPORT.md"
 mkdir -p "${ROOT}/docs"
+PRESERVED="$(mktemp)"
+if [[ -f "${REPORT}" ]]; then
+  awk '
+    /^## (voucher-burst|escrow-parallel) / { capture=1 }
+    capture && /^## / && $0 !~ /^## (voucher-burst|escrow-parallel) / { capture=0 }
+    capture { print }
+  ' "${REPORT}" > "${PRESERVED}"
+fi
 
 now_ms() { date +%s%3N; }
 
@@ -52,6 +60,11 @@ The orchestrator at \`${ORCHESTRATOR_URL}\` did not answer \`/health\`. No HTTP 
 
 Fund the principal, agent, and worker, deploy NexusEscrow, then rerun \`./scripts/benchmark-report.sh\`.
 EOF
+  if [[ -s "${PRESERVED}" ]]; then
+    printf '\n' >> "${REPORT}"
+    cat "${PRESERVED}" >> "${REPORT}"
+  fi
+  rm -f "${PRESERVED}"
   echo "benchmark skipped: orchestrator health check failed" >&2
   exit 1
 fi
@@ -85,4 +98,9 @@ Lock, claim, and refund confirmation times are not filled here until a job reach
 Explorer base: ${EXPLORER}/tx/
 EOF
 
+if [[ -s "${PRESERVED}" ]]; then
+  printf '\n' >> "${REPORT}"
+  cat "${PRESERVED}" >> "${REPORT}"
+fi
+rm -f "${PRESERVED}"
 echo "wrote ${REPORT}"
