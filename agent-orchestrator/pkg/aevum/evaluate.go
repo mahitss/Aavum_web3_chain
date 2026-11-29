@@ -60,7 +60,8 @@ func (c *Client) LockEvaluatedEscrow(ctx context.Context, worker, evaluator comm
 	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	txHash, receipt, err := c.sendSigned(ctx, c.privateKey, data, 400_000)
+	key, _ := c.signer()
+	txHash, receipt, err := c.sendSigned(ctx, key, data, 400_000)
 	if err != nil {
 		return taskID, txHash, 0, err
 	}
@@ -72,6 +73,7 @@ func (c *Client) LockEvaluatedEscrow(ctx context.Context, worker, evaluator comm
 			if len(log.Data) >= 64 {
 				deadline = new(big.Int).SetBytes(log.Data[32:64]).Uint64()
 			}
+			c.trackTask(taskID)
 			return taskID, txHash, deadline, nil
 		}
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/nexus402/agent-orchestrator/pkg/keys"
 )
 
 const EscrowABI = `[
@@ -54,6 +55,7 @@ type Client struct {
 	principal     common.Address
 	chainID       *big.Int
 	sendMu        sync.Mutex
+	keys          *keys.Rotator
 }
 
 func NewClient(rpcURL string, fallbackURL string, privateKeyHex string, escrowAddrHex string, principalAddrHex string, chainID int64) (*Client, error) {
@@ -86,8 +88,27 @@ func NewClient(rpcURL string, fallbackURL string, privateKeyHex string, escrowAd
 	}, nil
 }
 
+func (c *Client) SetRotator(rotator *keys.Rotator) {
+	c.keys = rotator
+}
+
+func (c *Client) signer() (*ecdsa.PrivateKey, common.Address) {
+	if c.keys != nil {
+		return c.keys.Active()
+	}
+	return c.privateKey, c.agentAddress
+}
+
 func (c *Client) AgentAddress() common.Address {
-	return c.agentAddress
+	_, address := c.signer()
+	return address
+}
+
+func (c *Client) trackTask(taskID [32]byte) {
+	if c.keys == nil {
+		return
+	}
+	c.keys.Track("0x" + hex.EncodeToString(taskID[:]))
 }
 
 func (c *Client) PrincipalAddress() common.Address {
@@ -111,7 +132,8 @@ func (c *Client) LockEscrow(ctx context.Context, worker common.Address, amount *
 		return taskID, "", 0, fmt.Errorf("failed to pack lockTaskEscrow calldata: %w", err)
 	}
 
-	nonce, err := c.ec.PendingNonceAt(ctx, c.agentAddress)
+	key, from := c.signer()
+	nonce, err := c.ec.PendingNonceAt(ctx, from)
 	if err != nil {
 		return taskID, "", 0, fmt.Errorf("failed to get pending nonce: %w", err)
 	}
@@ -122,7 +144,7 @@ func (c *Client) LockEscrow(ctx context.Context, worker common.Address, amount *
 	}
 
 	tx := types.NewTransaction(nonce, c.escrowAddress, big.NewInt(0), 300_000, gasPrice, inputData)
-	signedTx, err := types.SignTx(tx, types.NewCancunSigner(c.chainID), c.privateKey)
+	signedTx, err := types.SignTx(tx, types.NewCancunSigner(c.chainID), key)
 	if err != nil {
 		return taskID, "", 0, fmt.Errorf("failed to sign transaction: %w", err)
 	}
@@ -148,6 +170,7 @@ func (c *Client) LockEscrow(ctx context.Context, worker common.Address, amount *
 			if len(log.Data) >= 64 {
 				deadline = new(big.Int).SetBytes(log.Data[32:64]).Uint64()
 			}
+			c.trackTask(taskID)
 			return taskID, txHash, deadline, nil
 		}
 	}
@@ -165,7 +188,8 @@ func (c *Client) RefundExpired(ctx context.Context, taskID [32]byte) (string, er
 	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	nonce, err := c.ec.PendingNonceAt(ctx, c.agentAddress)
+	key, from := c.signer()
+	nonce, err := c.ec.PendingNonceAt(ctx, from)
 	if err != nil {
 		return "", err
 	}
@@ -174,7 +198,7 @@ func (c *Client) RefundExpired(ctx context.Context, taskID [32]byte) (string, er
 		gasPrice = big.NewInt(20_000_000_000)
 	}
 	tx := types.NewTransaction(nonce, c.escrowAddress, big.NewInt(0), 200_000, gasPrice, inputData)
-	signedTx, err := types.SignTx(tx, types.NewCancunSigner(c.chainID), c.privateKey)
+	signedTx, err := types.SignTx(tx, types.NewCancunSigner(c.chainID), key)
 	if err != nil {
 		return "", err
 	}
@@ -196,7 +220,8 @@ func (c *Client) BlockNumber(ctx context.Context) (uint64, error) {
 }
 
 func (c *Client) revertError(ctx context.Context, data []byte, fallback error) error {
-	msg := ethereum.CallMsg{From: c.agentAddress, To: &c.escrowAddress, Data: data, Gas: 300_000}
+	_, from := c.signer()
+	msg := ethereum.CallMsg{From: from, To: &c.escrowAddress, Data: data, Gas: 300_000}
 	_, callErr := c.ec.CallContract(ctx, msg, nil)
 	text := fallback.Error()
 	if callErr != nil {

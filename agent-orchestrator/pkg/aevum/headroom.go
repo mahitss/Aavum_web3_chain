@@ -57,12 +57,28 @@ type orgTuple struct {
 	GlobalPaused        bool
 }
 
+func (c *Client) SessionActiveFor(ctx context.Context, agent common.Address) (bool, error) {
+	parsed, err := abi.JSON(strings.NewReader(headroomABI))
+	if err != nil {
+		return false, err
+	}
+	raw, err := c.call(ctx, parsed, "getSession", c.principal, agent)
+	if err != nil {
+		return false, err
+	}
+	var session sessionTuple
+	if err := parsed.UnpackIntoInterface(&session, "getSession", raw); err != nil {
+		return false, err
+	}
+	return session.IsActive, nil
+}
+
 func (c *Client) SpendHeadroom(ctx context.Context) (SpendHeadroom, error) {
 	parsed, err := abi.JSON(strings.NewReader(headroomABI))
 	if err != nil {
 		return SpendHeadroom{}, err
 	}
-	sessionRaw, err := c.call(ctx, parsed, "getSession", c.principal, c.agentAddress)
+	sessionRaw, err := c.call(ctx, parsed, "getSession", c.principal, c.AgentAddress())
 	if err != nil {
 		return SpendHeadroom{}, fmt.Errorf("getSession: %w", err)
 	}
@@ -96,7 +112,7 @@ func (c *Client) EstimateLockGas(ctx context.Context, worker common.Address, amo
 	if err != nil {
 		return nil, err
 	}
-	gas, err := c.ec.EstimateGas(ctx, ethereum.CallMsg{From: c.agentAddress, To: &c.escrowAddress, Data: data})
+	gas, err := c.ec.EstimateGas(ctx, ethereum.CallMsg{From: c.AgentAddress(), To: &c.escrowAddress, Data: data})
 	if err != nil {
 		return nil, err
 	}

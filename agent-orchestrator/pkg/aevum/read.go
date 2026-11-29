@@ -56,7 +56,7 @@ func (c *Client) SandboxBalances(ctx context.Context) (SandboxBalances, error) {
 	if err != nil {
 		return SandboxBalances{}, err
 	}
-	gas, err := c.ec.BalanceAt(ctx, c.agentAddress, nil)
+	gas, err := c.ec.BalanceAt(ctx, c.AgentAddress(), nil)
 	if err != nil {
 		return SandboxBalances{}, fmt.Errorf("agent gas balance: %w", err)
 	}
@@ -77,7 +77,7 @@ func (c *Client) SandboxBalances(ctx context.Context) (SandboxBalances, error) {
 }
 
 func (c *Client) sessionActive(ctx context.Context, parsed abi.ABI) (bool, error) {
-	data, err := parsed.Pack("getSession", c.principal, c.agentAddress)
+	data, err := parsed.Pack("getSession", c.principal, c.AgentAddress())
 	if err != nil {
 		return false, err
 	}

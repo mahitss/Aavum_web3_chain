@@ -23,7 +23,9 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/nexus402/agent-orchestrator/pkg/aevum"
 	"github.com/nexus402/agent-orchestrator/pkg/anomaly"
+	"github.com/nexus402/agent-orchestrator/pkg/audit"
 	"github.com/nexus402/agent-orchestrator/pkg/discovery"
+	"github.com/nexus402/agent-orchestrator/pkg/keys"
 	"github.com/nexus402/agent-orchestrator/pkg/sandbox"
 	"github.com/nexus402/agent-orchestrator/pkg/tracing"
 	"github.com/nexus402/agent-orchestrator/pkg/types"
@@ -57,6 +59,9 @@ type Server struct {
 	webhooks       *webhooks.Registry
 	guard          *anomaly.Guard
 	estimateStub   *estimateStub
+	rotator        *keys.Rotator
+	auditLog       *audit.Chain
+	sessionCheck   func(ctx context.Context, agent common.Address) (bool, error)
 }
 
 func main() {
@@ -87,6 +92,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to initialize Aevum client: %v", err)
 	}
+	rotator, err := keys.New(privKey)
+	if err != nil {
+		log.Fatalf("Failed to initialize the agent key rotator: %v", err)
+	}
+	aevumClient.SetRotator(rotator)
 	x402Client := x402.NewClient(workerURL, aevumClient, perTaskLimit, hourlyLimit)
 	guard := anomaly.New(envFloat("MAX_PRICE_MULTIPLIER", 2))
 	x402Client.Guard = guard
@@ -108,6 +118,8 @@ func main() {
 		receipts:       map[string]x402.ReceiptDocument{},
 		webhooks:       webhooks.New(envBool("WEBHOOK_ALLOW_PRIVATE")),
 		guard:          guard,
+		rotator:        rotator,
+		auditLog:       audit.New(os.Getenv("AUDIT_LOG_PATH")),
 	}
 	hydrateCtx, hydrateCancel := context.WithTimeout(context.Background(), 45*time.Second)
 	chainLedger, hydrateErr := aevumClient.HydrateLedger(hydrateCtx)
@@ -162,6 +174,10 @@ func main() {
 	router.POST("/api/jobs", publicGate, server.handleCreateJob)
 	router.POST("/api/rfq/route", publicGate, server.handleRFQ)
 	router.POST("/api/estimate", server.handleEstimate)
+	router.POST("/api/admin/keys/rotate", server.handleRotateKey)
+	router.GET("/api/admin/keys", server.handleKeyStatus)
+	router.GET("/api/audit/log", server.handleAuditLog)
+	router.GET("/api/audit/verify", server.handleAuditVerify)
 	router.GET("/.well-known/agent.json", server.handleAgentCard)
 	router.POST("/api/scenarios/run", publicGate, server.handleScenario)
 	router.GET("/api/events", server.handleEvents)
@@ -665,6 +681,12 @@ func (s *Server) publishJob(job *types.TaskJob) {
 	s.events.broadcast(job)
 	if s.webhooks != nil {
 		s.webhooks.Dispatch(job)
+	}
+	s.recordAudit(job)
+	if s.rotator != nil && terminalJob(job) {
+		if _, done, addr := s.rotator.Finish(job.TaskId); done {
+			s.publishJob(rotationJob("DRAIN_COMPLETE", addr, s.rotator.ActiveAddress()))
+		}
 	}
 }
 

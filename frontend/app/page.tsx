@@ -360,6 +360,9 @@ export default function HomePage() {
           <h1 className="text-2xl font-medium">Pay a worker from a capped session</h1>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          <a href="/verify" className="rounded-lg border border-line px-3 py-2 text-sm text-cyan">
+            Verify receipt
+          </a>
           <button type="button" onClick={() => setTourSignal((value) => value + 1)} className="rounded-lg border border-line px-3 py-2 text-sm">
             Quick Tour
           </button>

@@ -19,10 +19,12 @@ import (
 )
 
 var allowedEvents = map[string]bool{
-	"SETTLED":         true,
-	"REFUNDED":        true,
-	"REJECTED":        true,
-	"SESSION_REVOKED": true,
+	"SETTLED":             true,
+	"REFUNDED":            true,
+	"REJECTED":            true,
+	"SESSION_REVOKED":     true,
+	"SESSION_KEY_ROTATED": true,
+	"DRAIN_COMPLETE":      true,
 }
 
 type Subscription struct {
@@ -141,6 +143,10 @@ func TerminalEvent(job *types.TaskJob) string {
 		return "REJECTED"
 	case job.Status == "REFUNDED" || job.Event == "TASK_REFUNDED":
 		return "REFUNDED"
+	case job.Event == "SESSION_KEY_ROTATED":
+		return "SESSION_KEY_ROTATED"
+	case job.Event == "DRAIN_COMPLETE":
+		return "DRAIN_COMPLETE"
 	case job.Event == "SESSION_REVOKED" || job.Status == "BLOCKED_REVOKED":
 		return "SESSION_REVOKED"
 	case job.Status == "SETTLED":

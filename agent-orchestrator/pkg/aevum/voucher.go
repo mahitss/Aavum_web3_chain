@@ -42,7 +42,8 @@ func (c *Client) OpenSessionTab(ctx context.Context, worker common.Address, depo
 	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	nonce, err := c.ec.PendingNonceAt(ctx, c.agentAddress)
+	key, from := c.signer()
+	nonce, err := c.ec.PendingNonceAt(ctx, from)
 	if err != nil {
 		return tabID, "", err
 	}
@@ -51,7 +52,7 @@ func (c *Client) OpenSessionTab(ctx context.Context, worker common.Address, depo
 		gasPrice = big.NewInt(20_000_000_000)
 	}
 	tx := types.NewTransaction(nonce, c.escrowAddress, big.NewInt(0), 350_000, gasPrice, data)
-	signed, err := types.SignTx(tx, types.NewCancunSigner(c.chainID), c.privateKey)
+	signed, err := types.SignTx(tx, types.NewCancunSigner(c.chainID), key)
 	if err != nil {
 		return tabID, "", err
 	}
@@ -76,7 +77,8 @@ func (c *Client) OpenSessionTab(ctx context.Context, worker common.Address, depo
 }
 
 func (c *Client) SignVoucher(tabID [32]byte, cumulative *big.Int, nonce uint64, validBefore uint64) ([]byte, error) {
-	return signVoucher(c.privateKey, c.escrowAddress, tabID, cumulative, nonce, validBefore)
+	key, _ := c.signer()
+	return signVoucher(key, c.escrowAddress, tabID, cumulative, nonce, validBefore)
 }
 
 func (c *Client) AgentPassport(ctx context.Context, registry common.Address, wallet common.Address) (uint64, error) {
