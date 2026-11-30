@@ -248,14 +248,16 @@ export function LedgerIntegrity() {
   const [notice, setNotice] = useState('');
   const [token, setToken] = useState('');
   const [pending, setPending] = useState(false);
+  const [snapshot, setSnapshot] = useState('Last encrypted snapshot unavailable');
 
   useEffect(() => {
     let stop = false;
     async function load() {
       try {
-        const [ledger, telemetry] = await Promise.all([
+        const [ledger, telemetry, fleet] = await Promise.all([
           fetch(`${API_URL}/api/reconcile/report`),
           fetch(`${API_URL}/api/telemetry`),
+          fetch(`${API_URL}/api/fleet`),
         ]);
         if (!ledger.ok) throw new Error(`HTTP ${ledger.status}`);
         const body = (await ledger.json()) as LedgerReport;
@@ -263,6 +265,10 @@ export function LedgerIntegrity() {
         if (stop) return;
         setReport(body);
         setStorage(stats.storage || body.storage || 'In-Memory');
+        if (fleet.ok) {
+          const fleetBody = (await fleet.json()) as { lastSnapshot?: string };
+          if (fleetBody.lastSnapshot) setSnapshot(`Last encrypted snapshot ${fleetBody.lastSnapshot}`);
+        }
       } catch {
         if (!stop) {
           setReport(null);
@@ -319,6 +325,7 @@ export function LedgerIntegrity() {
       </div>
       <p className={drifted ? 'mt-3 text-sm text-panic' : 'mt-3 text-sm text-emerald'}>{label}</p>
       <p className="mt-1 text-xs text-slate-400">Last reconciled block {report?.lastBlock ?? '—'}</p>
+      <p className="mt-1 font-mono text-xs text-slate-400">{snapshot}</p>
       <label className="mt-3 block text-sm">
         Admin token
         <input value={token} onChange={(event) => setToken(event.target.value)} type="password" autoComplete="off" className="mt-1 w-full rounded-lg border border-line bg-black/30 px-3 py-2 text-sm" />

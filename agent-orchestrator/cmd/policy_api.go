@@ -90,6 +90,11 @@ func (s *Server) beforeLock(job *types.TaskJob, challenge *types.PaymentChalleng
 	if decision.EffectiveEvaluator {
 		job.Evaluator = true
 	}
+	if job.TenantID != "" && s.tenants != nil && quote != nil && quote.Sign() > 0 {
+		if err := s.tenants.Reserve(job.TenantID, quote.Int64()); err != nil {
+			return err
+		}
+	}
 	job.PolicyHold = true
 	return nil
 }

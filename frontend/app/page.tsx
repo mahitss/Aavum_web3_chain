@@ -8,6 +8,7 @@ import { useAccount, useReadContract, useSwitchChain, useWriteContract } from 'w
 import { aevumTestnet, explorerPassport, explorerTx } from '@/config/chains';
 import { MeshBoundary } from '@/components/3d/MeshBoundary';
 import { EmergencyPanic } from '@/components/controls/EmergencyPanic';
+import { FleetPanel } from '@/components/controls/FleetPanel';
 import { LedgerIntegrity, OperatorHeader, PolicySimulator } from '@/components/controls/PolicySimulator';
 import { SessionDelegator } from '@/components/controls/SessionDelegator';
 import { OrgVaultPanel } from '@/components/controls/OrgVaultPanel';
@@ -425,6 +426,7 @@ export default function HomePage() {
           <OperatorHeader />
           <PolicySimulator />
           <LedgerIntegrity />
+          <FleetPanel />
           {isConnected ? (
             <SessionDelegator agentKey={agentKey} onAgentKey={setAgentKey} onSession={(hash) => remember('Session Grant', hash)} />
           ) : (

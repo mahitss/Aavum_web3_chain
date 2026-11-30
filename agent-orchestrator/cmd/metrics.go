@@ -28,7 +28,11 @@ func (s *Server) handleMetrics(c *gin.Context) {
 	if balances, err := s.aevumClient.SandboxBalances(ctx); err == nil {
 		gas = formatTQDAY(balances.AgentGas)
 	}
-	c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(renderMetrics(s.metricSnapshot(), gas)))
+	body := renderMetrics(s.metricSnapshot(), gas)
+	if s.tenants != nil {
+		body += s.tenants.MetricLines()
+	}
+	c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(body))
 }
 
 func (s *Server) metricSnapshot() metricSnapshot {

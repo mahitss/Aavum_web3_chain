@@ -30,6 +30,7 @@ import (
 	"github.com/nexus402/agent-orchestrator/pkg/reconcile"
 	"github.com/nexus402/agent-orchestrator/pkg/sandbox"
 	"github.com/nexus402/agent-orchestrator/pkg/store"
+	"github.com/nexus402/agent-orchestrator/pkg/tenants"
 	"github.com/nexus402/agent-orchestrator/pkg/tracing"
 	"github.com/nexus402/agent-orchestrator/pkg/types"
 	"github.com/nexus402/agent-orchestrator/pkg/webhooks"
@@ -70,6 +71,8 @@ type Server struct {
 	chainHydrated   bool
 	reconcileReport reconcile.Report
 	reconcileStub   []reconcile.ChainEvent
+	tenants         *tenants.Manager
+	lastSnapshot    string
 }
 
 func main() {
@@ -148,6 +151,16 @@ func main() {
 	server.chainLedger = chainLedger
 	server.chainHydrated = hydrateErr == nil
 	server.loadDurable()
+	server.tenants = tenants.New()
+	if server.db != nil {
+		server.tenants.SetPersist(func(id, body string) { _ = server.db.SaveTenant(body) })
+		if rows, err := server.db.LoadTenants(); err == nil {
+			for _, row := range rows {
+				server.tenants.Restore(row)
+			}
+		}
+	}
+	seedFleet(server.tenants)
 
 	workerURLs := getEnv("WORKER_URLS", workerURL)
 	refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -198,6 +211,12 @@ func main() {
 	router.POST("/api/rfq/route", publicGate, server.handleRFQ)
 	router.POST("/api/estimate", server.handleEstimate)
 	router.POST("/api/admin/keys/rotate", server.handleRotateKey)
+	router.POST("/api/admin/tenants", server.handleCreateTenant)
+	router.GET("/api/admin/tenants", server.handleListTenants)
+	router.GET("/api/fleet", server.handleFleet)
+	router.POST("/api/admin/tenants/:tenantId/freeze", server.handleFreezeTenant)
+	router.POST("/api/admin/tenants/:tenantId/unfreeze", server.handleUnfreezeTenant)
+	router.POST("/api/admin/backup/snapshot", server.handleBackupSnapshot)
 	router.GET("/api/admin/keys", server.handleKeyStatus)
 	router.GET("/api/audit/log", server.handleAuditLog)
 	router.GET("/api/audit/verify", server.handleAuditVerify)
@@ -350,6 +369,11 @@ func (s *Server) handleCreateJob(c *gin.Context) {
 		CreatedAt: time.Now().UTC(),
 		Scheme:    scheme,
 		Evaluator: req.Evaluator || scheme == "auth-capture",
+	}
+	if tenantID, ok := s.bindTenant(c, service, scheme); !ok {
+		return
+	} else {
+		job.TenantID = tenantID
 	}
 	if s.guard != nil {
 		if err := s.guard.AllowPrompt(service, req.Prompt, req.AllowLoop); err != nil {

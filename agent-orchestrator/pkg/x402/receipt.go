@@ -65,6 +65,7 @@ type ReceiptDocument struct {
 	LockTx    string       `json:"lockTx,omitempty"`
 	SettleTx  string       `json:"settleTx,omitempty"`
 	RefundTx  string       `json:"refundTx,omitempty"`
+	TenantID  string       `json:"tenantId,omitempty"`
 }
 
 type ReceiptInput struct {

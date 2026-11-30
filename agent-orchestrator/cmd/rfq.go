@@ -31,6 +31,9 @@ func (s *Server) handleRFQ(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "service must be ai_synthesis, web_brief, or chain_audit"})
 		return
 	}
+	if _, ok := s.bindTenant(c, body.Service, "exact"); !ok {
+		return
+	}
 	ctx := c.Request.Context()
 	s.directory.Refresh(ctx, getEnv("WORKER_URLS", getEnv("WORKER_URL", "http://localhost:8080")))
 	s.refreshWorkerFacts(ctx)

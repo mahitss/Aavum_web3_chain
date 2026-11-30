@@ -50,6 +50,9 @@ func (s *Server) handleEstimate(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "service, scheme, and callCount are required"})
 		return
 	}
+	if _, ok := s.bindTenant(c, body.Service, body.Scheme); !ok {
+		return
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
 	defer cancel()
 

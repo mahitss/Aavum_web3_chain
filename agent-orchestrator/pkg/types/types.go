@@ -58,6 +58,7 @@ type TaskJob struct {
 	BypassLocalCap      bool           `json:"-"`
 	PolicyHold          bool           `json:"-"`
 	Trace               *tracing.Trace `json:"-"`
+	TenantID            string         `json:"tenant_id,omitempty"`
 	CreatedAt           time.Time      `json:"created_at"`
 	SettledAt           time.Time      `json:"settled_at,omitempty"`
 }

@@ -39,9 +39,10 @@ func (s *Server) recordAudit(job *types.TaskJob) {
 		return
 	}
 	entry, err := s.auditLog.Append(event, "orchestrator", job.TaskId, map[string]string{
-		"event":  job.Event,
-		"status": job.Status,
-		"id":     job.ID,
+		"event":    job.Event,
+		"status":   job.Status,
+		"id":       job.ID,
+		"tenantId": job.TenantID,
 	})
 	if err == nil && s.db != nil {
 		if raw, marshalErr := json.Marshal(entry); marshalErr == nil {

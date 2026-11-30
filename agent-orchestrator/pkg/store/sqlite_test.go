@@ -2,6 +2,7 @@ package store
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,6 +33,22 @@ func TestWALSurvivesReopen(t *testing.T) {
 	rows, err := reopened.List("audit")
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("audit rows=%v err=%v", rows, err)
+	}
+}
+
+func TestTenantTableRoundTrip(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "tenants.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	body := `{"tenantId":"agent_research_01","name":"research-bot","apiKeyHash":"abc","hourlySubLimitTusd8":"1.000000","allowedServices":["web_brief"],"allowedSchemes":["exact"],"status":"ACTIVE","createdAt":"2026-11-30T00:00:00Z"}`
+	if err := db.SaveTenant(body); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.LoadTenants()
+	if err != nil || len(rows) != 1 || !strings.Contains(rows[0], "agent_research_01") {
+		t.Fatalf("rows=%v err=%v", rows, err)
 	}
 }
 
