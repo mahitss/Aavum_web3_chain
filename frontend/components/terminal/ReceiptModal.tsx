@@ -46,10 +46,12 @@ type ReceiptDocument = {
 export function ReceiptModal({
   taskId,
   txHash,
+  status = '',
   onClose,
 }: {
   taskId?: string;
   txHash: string;
+  status?: string;
   onClose: () => void;
 }) {
   const [document, setDocument] = useState<ReceiptDocument | null>(null);
@@ -125,6 +127,32 @@ export function ReceiptModal({
     setRefetched(body.result || '');
   }
 
+  const disputed = status === 'REFUNDED' || status === 'REJECTED';
+
+  async function downloadDispute() {
+    if (!taskId) {
+      setError('This row has no task id, so no dispute bundle can be downloaded.');
+      return;
+    }
+    try {
+      const response = await fetch(`${API_URL}/api/disputes/${encodeURIComponent(taskId)}/evidence`);
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { error?: string };
+        setError(body.error || 'Dispute bundle was not generated. No file was saved.');
+        return;
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = window.document.createElement('a');
+      link.href = url;
+      link.download = `dispute-${taskId}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setError('Orchestrator unavailable. The dispute bundle was not downloaded.');
+    }
+  }
+
   function download() {
     if (!document) return;
     const blob = new Blob([JSON.stringify(document, null, 2)], { type: 'application/json' });
@@ -155,6 +183,12 @@ export function ReceiptModal({
           <button type="button" onClick={load} className="mt-4 rounded-lg bg-emerald px-3 py-2 text-sm font-medium text-canvas">Load receipt</button>
         ) : null}
         {error ? <p className="mt-3 text-sm text-panic">{error}</p> : null}
+        {disputed ? (
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" onClick={() => void downloadDispute()} className="rounded-lg border border-amber/50 px-3 py-2 text-sm">Download SLA Dispute Bundle</button>
+            <a className="rounded-lg border border-cyan/50 px-3 py-2 text-sm text-cyan" href="/verify">Verify bundle</a>
+          </div>
+        ) : null}
         {document?.canonical ? (
           <>
             <pre className="mt-3 overflow-auto rounded-lg bg-black/40 p-3 font-mono text-xs text-slate-300">{document.canonical}</pre>

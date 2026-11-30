@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	"github.com/nexus402/agent-orchestrator/pkg/approvals"
 	"github.com/nexus402/agent-orchestrator/pkg/audit"
 	"github.com/nexus402/agent-orchestrator/pkg/policy"
 	"github.com/nexus402/agent-orchestrator/pkg/types"
@@ -82,7 +83,15 @@ func (s *Server) beforeLock(job *types.TaskJob, challenge *types.PaymentChalleng
 		OrgPaused:        orgPaused,
 		HasPassport:      hasPassport,
 		Consume:          true,
+		SkipApproval:     job != nil && job.SkipApproval,
 	})
+	if decision.Action == "REQUIRE_APPROVAL" {
+		if job != nil {
+			job.ReliabilityBps = reliability
+		}
+		s.holdApproval(job, decision, quote, worker, reliability)
+		return approvals.ErrHeld
+	}
 	if !decision.Allowed {
 		s.auditPolicyDeny(job, decision)
 		return fmt.Errorf("policy denied: %s", decision.Reason)

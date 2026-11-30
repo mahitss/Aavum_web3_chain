@@ -34,9 +34,11 @@ var allowedSchemes = map[string]bool{
 // Decision is the result of one policy evaluation.
 type Decision struct {
 	Allowed            bool   `json:"allowed"`
+	Action             string `json:"action,omitempty"`
 	MatchedRule        string `json:"matchedRule"`
 	Reason             string `json:"reason"`
 	EffectiveEvaluator bool   `json:"effectiveEvaluator"`
+	ApprovalTTLSeconds int    `json:"approvalTtlSeconds,omitempty"`
 	Steps              []Step `json:"steps"`
 }
 
@@ -58,6 +60,7 @@ type Request struct {
 	OrgPaused        bool
 	HasPassport      bool
 	Consume          bool
+	SkipApproval     bool
 }
 
 type amount struct {
@@ -79,16 +82,20 @@ func (a *amount) UnmarshalYAML(value *yaml.Node) error {
 }
 
 type defaultsFile struct {
-	MaxPerTaskTusd8            amount `yaml:"maxPerTaskTusd8"`
-	MinReliabilityBps          uint64 `yaml:"minReliabilityBps"`
-	RequireErc8004Passport     bool   `yaml:"requireErc8004Passport"`
-	RequireEvaluatorAboveTusd8 amount `yaml:"requireEvaluatorAboveTusd8"`
+	MaxPerTaskTusd8            amount  `yaml:"maxPerTaskTusd8"`
+	MinReliabilityBps          uint64  `yaml:"minReliabilityBps"`
+	RequireErc8004Passport     bool    `yaml:"requireErc8004Passport"`
+	RequireEvaluatorAboveTusd8 amount  `yaml:"requireEvaluatorAboveTusd8"`
+	RequireApprovalAboveTusd8  *amount `yaml:"requireApprovalAboveTusd8,omitempty"`
+	ApprovalTtlSeconds         int     `yaml:"approvalTtlSeconds,omitempty"`
 }
 
 type serviceFile struct {
-	MaxQuoteTusd8    amount   `yaml:"maxQuoteTusd8"`
-	AllowedSchemes   []string `yaml:"allowedSchemes"`
-	RequireEvaluator bool     `yaml:"requireEvaluator"`
+	MaxQuoteTusd8             amount   `yaml:"maxQuoteTusd8"`
+	AllowedSchemes            []string `yaml:"allowedSchemes"`
+	RequireEvaluator          bool     `yaml:"requireEvaluator"`
+	RequireApprovalAboveTusd8 *amount  `yaml:"requireApprovalAboveTusd8,omitempty"`
+	ApprovalTtlSeconds        *int     `yaml:"approvalTtlSeconds,omitempty"`
 }
 
 type rateFile struct {
@@ -555,17 +562,38 @@ func (e *Engine) evaluate(req Request) Decision {
 		detail = "evaluator required"
 	}
 	steps = append(steps, pass(StepEvaluator, detail))
+	if approval, ttl := approvalThreshold(doc, rule); approval != nil && quote.Cmp(approval) > 0 && !req.SkipApproval {
+		steps = append(steps, Step{Name: "Approval", Status: "REQUIRE_APPROVAL", Detail: "quote is above the approval threshold"})
+		return Decision{
+			Allowed: false, Action: "REQUIRE_APPROVAL", MatchedRule: "serviceRules." + req.Service,
+			Reason: "quote requires operator approval", EffectiveEvaluator: effective, ApprovalTTLSeconds: ttl, Steps: steps,
+		}
+	}
 	if req.Consume {
 		e.windows[req.Service] = append(e.windows[req.Service], now)
 		e.inflight++
 	}
 	return Decision{
-		Allowed:            true,
-		MatchedRule:        "serviceRules." + req.Service,
-		Reason:             "allowed by serviceRules." + req.Service,
-		EffectiveEvaluator: effective,
-		Steps:              steps,
+		Allowed: true, Action: "ALLOW", MatchedRule: "serviceRules." + req.Service,
+		Reason: "allowed by serviceRules." + req.Service, EffectiveEvaluator: effective, Steps: steps,
 	}
+}
+
+func approvalThreshold(doc *document, rule serviceFile) (*big.Int, int) {
+	ttl := doc.Defaults.ApprovalTtlSeconds
+	if ttl <= 0 {
+		ttl = 300
+	}
+	if rule.ApprovalTtlSeconds != nil && *rule.ApprovalTtlSeconds > 0 {
+		ttl = *rule.ApprovalTtlSeconds
+	}
+	if rule.RequireApprovalAboveTusd8 != nil && rule.RequireApprovalAboveTusd8.Base != nil && rule.RequireApprovalAboveTusd8.Base.Sign() > 0 {
+		return rule.RequireApprovalAboveTusd8.Base, ttl
+	}
+	if doc.Defaults.RequireApprovalAboveTusd8 != nil && doc.Defaults.RequireApprovalAboveTusd8.Base != nil && doc.Defaults.RequireApprovalAboveTusd8.Base.Sign() > 0 {
+		return doc.Defaults.RequireApprovalAboveTusd8.Base, ttl
+	}
+	return nil, ttl
 }
 
 func (e *Engine) prune(service string, now time.Time) {
@@ -634,5 +662,5 @@ func blocked(rule, reason string, prior []Step, failed, detail string) Decision 
 			steps = append(steps, Step{Name: name, Status: "SKIP"})
 		}
 	}
-	return Decision{Allowed: false, MatchedRule: rule, Reason: reason, Steps: steps}
+	return Decision{Allowed: false, Action: "DENY", MatchedRule: rule, Reason: reason, Steps: steps}
 }

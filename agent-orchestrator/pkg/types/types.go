@@ -57,6 +57,7 @@ type TaskJob struct {
 	IdempotentReplay    bool           `json:"idempotent_replay,omitempty"`
 	BypassLocalCap      bool           `json:"-"`
 	PolicyHold          bool           `json:"-"`
+	SkipApproval        bool           `json:"-"`
 	Trace               *tracing.Trace `json:"-"`
 	TenantID            string         `json:"tenant_id,omitempty"`
 	CreatedAt           time.Time      `json:"created_at"`

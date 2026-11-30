@@ -1,4 +1,5 @@
 mod blockchain;
+mod capacity;
 mod compute;
 mod entitlement;
 mod facilitator;
@@ -55,6 +56,7 @@ pub struct AppState {
     pub tabs: voucher::TabBook,
     pub replays: idempotency::Store,
     pub durable: Option<std::sync::Arc<durable::Durable>>,
+    capacity_max: u64,
 }
 
 static REQUEST_IDS: AtomicU64 = AtomicU64::new(1);
@@ -106,6 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tabs: Mutex::new(HashMap::new()),
         replays: idempotency::Store::with_db(std::sync::Arc::clone(&durable_db)),
         durable: Some(std::sync::Arc::clone(&durable_db)),
+        capacity_max: capacity::max_jobs(),
     });
     voucher::hydrate_tabs(&durable_db, &state.tabs);
     if let Ok(head) = state.blockchain.head_block().await {
@@ -126,6 +129,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             PAYMENT_REQUIRED.clone(),
             PAYMENT_RESPONSE.clone(),
             axum::http::HeaderName::from_static("x-request-id"),
+            axum::http::HeaderName::from_static(capacity::QUEUE_DEPTH),
+            axum::http::HeaderName::from_static(capacity::CAPACITY_PCT),
         ]);
 
     let app = Router::new()
@@ -143,6 +148,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(middleware::from_fn(request_id))
+        .layer(middleware::from_fn_with_state(state.clone(), capacity_gate))
         .with_state(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
@@ -175,6 +181,36 @@ fn allowed_origins() -> Vec<HeaderValue> {
         origins.push(HeaderValue::from_static("http://localhost:3000"));
     }
     origins
+}
+
+async fn capacity_gate(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let unpaid = (path == "/api/v1/compute" || path == "/api/v1/compute/stream")
+        && !request.headers().contains_key(PAYMENT_SIGNATURE.as_str());
+    let depth = queue_depth(&state);
+    if unpaid && capacity::saturated(depth, state.capacity_max) {
+        let mut response = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "worker is at capacity" })),
+        )
+            .into_response();
+        response
+            .headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, HeaderValue::from_static("2"));
+        capacity::stamp(response.headers_mut(), depth, state.capacity_max);
+        return response;
+    }
+    let mut response = next.run(request).await;
+    capacity::stamp(response.headers_mut(), queue_depth(&state), state.capacity_max);
+    response
+}
+
+fn queue_depth(state: &AppState) -> u64 {
+    state
+        .inflight
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .len() as u64
 }
 
 async fn request_id(request: Request, next: Next) -> Response {

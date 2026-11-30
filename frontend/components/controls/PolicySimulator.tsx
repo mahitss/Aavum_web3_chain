@@ -27,6 +27,7 @@ const offlineDecision = (): Decision => ({
 
 export function OperatorHeader() {
   const [count, setCount] = useState<number | null>(null);
+  const [pending, setPending] = useState<number | null>(null);
   const [entries, setEntries] = useState<DeadLetter[]>([]);
   const [token, setToken] = useState('');
   const [notice, setNotice] = useState('');
@@ -54,6 +55,36 @@ export function OperatorHeader() {
     return () => {
       stop = true;
       clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let stop = false;
+    async function loadPending() {
+      try {
+        const response = await fetch(`${API_URL}/api/approvals?status=PENDING`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const body = (await response.json()) as { approvals?: unknown[] };
+        if (!stop) setPending(Array.isArray(body.approvals) ? body.approvals.length : 0);
+      } catch {
+        if (!stop) setPending(null);
+      }
+    }
+    void loadPending();
+    const source = new EventSource(`${API_URL}/api/events`);
+    source.onmessage = (message) => {
+      try {
+        const body = JSON.parse(message.data) as { event?: string };
+        if (body.event === 'APPROVAL_REQUIRED' || body.event === 'APPROVAL_GRANTED' || body.event === 'APPROVAL_REJECTED') {
+          void loadPending();
+        }
+      } catch {
+        // A heartbeat or a non-JSON frame is not an approval.
+      }
+    };
+    return () => {
+      stop = true;
+      source.close();
     };
   }, []);
 
@@ -86,9 +117,14 @@ export function OperatorHeader() {
           <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Operator Panel</p>
           <h2 className="text-lg font-medium">Controls</h2>
         </div>
-        <p data-testid="dlq-badge" className="rounded-full border border-line px-3 py-1 font-mono text-xs text-amber">
-          {badge}
-        </p>
+        <div className="flex gap-2">
+          <p data-testid="approval-badge" className="rounded-full border border-line px-3 py-1 font-mono text-xs text-cyan">
+            {pending === null ? 'Approvals unavailable' : `Approvals ${pending}`}
+          </p>
+          <p data-testid="dlq-badge" className="rounded-full border border-line px-3 py-1 font-mono text-xs text-amber">
+            {badge}
+          </p>
+        </div>
       </div>
       <label className="mt-3 block text-sm">
         Admin token for replay

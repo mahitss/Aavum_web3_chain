@@ -13,6 +13,19 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
+func TestQuoteAboveThresholdRequiresApprovalWithoutConsuming(t *testing.T) {
+	raw := strings.Replace(fixture("", ""), "requireEvaluatorAboveTusd8: 0.15", "requireEvaluatorAboveTusd8: 0.15\n  requireApprovalAboveTusd8: 0.30\n  approvalTtlSeconds: 120", 1)
+	engine := mustPolicy(t, raw)
+	held := engine.Evaluate(consuming("chain_audit", "0.40", "exact", 9000))
+	if held.Action != "REQUIRE_APPROVAL" || held.Allowed || held.ApprovalTTLSeconds != 120 || engine.Inflight() != 0 {
+		t.Fatalf("%+v inflight %d", held, engine.Inflight())
+	}
+	denied := engine.Evaluate(consuming("chain_audit", "1.80", "exact", 9000))
+	if denied.Action != "DENY" || denied.Allowed {
+		t.Fatalf("over cap = %+v", denied)
+	}
+}
+
 func TestRepoPolicyLoads(t *testing.T) {
 	if _, err := Load("../../../nexus402.policy.yaml"); err != nil {
 		t.Fatal(err)

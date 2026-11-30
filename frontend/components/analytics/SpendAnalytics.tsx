@@ -37,6 +37,11 @@ export function SpendAnalytics() {
   const [events, setEvents] = useState<LedgerEvent[]>([]);
   const [guard, setGuard] = useState<GuardStats>({});
   const [offline, setOffline] = useState(false);
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [tenant, setTenant] = useState('');
+  const [center, setCenter] = useState('');
+  const [balance, setBalance] = useState('Trial balance unavailable');
 
   useEffect(() => {
     let cancelled = false;
@@ -92,6 +97,17 @@ export function SpendAnalytics() {
         <h2 className="text-lg font-medium">Unit economics</h2>
       </div>
       {offline ? <p className="text-sm text-slate-400">Orchestrator offline. Figures stay at zero until the ledger answers.</p> : null}
+      <form className="grid gap-2 md:grid-cols-2" onSubmit={(event) => event.preventDefault()}>
+        <input type="text" value={from} onChange={(event) => setFrom(event.target.value)} placeholder="from ISO" aria-label="Export from" className="rounded-lg border border-line bg-black/30 px-3 py-2 text-sm" />
+        <input type="text" value={to} onChange={(event) => setTo(event.target.value)} placeholder="to ISO" aria-label="Export to" className="rounded-lg border border-line bg-black/30 px-3 py-2 text-sm" />
+        <input value={tenant} onChange={(event) => setTenant(event.target.value)} placeholder="tenantId" aria-label="Tenant filter" className="rounded-lg border border-line bg-black/30 px-3 py-2 text-sm" />
+        <input value={center} onChange={(event) => setCenter(event.target.value)} placeholder="costCenter" aria-label="Cost center filter" className="rounded-lg border border-line bg-black/30 px-3 py-2 text-sm" />
+        <div className="flex flex-wrap gap-2 md:col-span-2">
+          <button type="button" onClick={() => downloadExport('csv', from, to, tenant, center, setBalance)} className="rounded-lg border border-line px-3 py-2 text-sm">Download Double-Entry CSV</button>
+          <button type="button" onClick={() => downloadExport('jsonl', from, to, tenant, center, setBalance)} className="rounded-lg border border-line px-3 py-2 text-sm">Download JSONL</button>
+          <span className="rounded-full border border-line px-2 py-1 text-xs text-slate-300">{balance}</span>
+        </div>
+      </form>
       <div>
         <h3 className="text-sm font-medium">Spend by Service</h3>
         <ul className="mt-2 space-y-1 text-sm">
@@ -120,6 +136,39 @@ export function SpendAnalytics() {
       </div>
     </section>
   );
+}
+
+async function downloadExport(format: 'csv' | 'jsonl', from: string, to: string, tenant: string, center: string, setBalance: (value: string) => void) {
+  const params = new URLSearchParams({ format });
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
+  if (tenant) params.set('tenantId', tenant);
+  if (center) params.set('costCenter', center);
+  try {
+    const summaryParams = new URLSearchParams(params);
+    summaryParams.set('format', 'summary');
+    const summary = await fetch(`${API_URL}/api/accounting/export?${summaryParams}`);
+    if (!summary.ok) {
+      setBalance('Trial balance unavailable');
+      return;
+    }
+    const body = (await summary.json()) as { balanced?: boolean };
+    setBalance(body.balanced ? 'TRIAL BALANCE VERIFIED' : 'Trial balance drift');
+    const file = await fetch(`${API_URL}/api/accounting/export?${params}`);
+    if (!file.ok) {
+      setBalance('Trial balance unavailable');
+      return;
+    }
+    const blob = await file.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = format === 'csv' ? 'nexus402-journal.csv' : 'nexus402-journal.jsonl';
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch {
+    setBalance('Trial balance unavailable');
+  }
 }
 
 function units(value: string | number | undefined) {

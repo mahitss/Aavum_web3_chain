@@ -142,6 +142,25 @@ func (m *Manager) Authorize(rawKey, service, scheme string, amountUnits int64) (
 	return tenant.public(), nil
 }
 
+// Remaining returns unused hourly units for one tenant.
+func (m *Manager) Remaining(id string) (int64, bool) {
+	if m == nil {
+		return 0, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tenant, ok := m.byID[id]
+	if !ok {
+		return 0, false
+	}
+	m.rollLocked(tenant, time.Now().UTC())
+	left := tenant.limitUnits - tenant.spentUnits
+	if left < 0 {
+		left = 0
+	}
+	return left, true
+}
+
 func (m *Manager) Reserve(id string, amountUnits int64) error {
 	if amountUnits <= 0 {
 		return nil

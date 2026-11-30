@@ -62,6 +62,20 @@ func TestProbeSelectsLowerQuoteAcrossTwoWorkers(t *testing.T) {
 	}
 }
 
+func TestCapacityPenaltyPrefersCoolerWorker(t *testing.T) {
+	hot := bid("http://hot", 200_000, 9900, true)
+	hot.CapacityPct = 90
+	cool := bid("http://cool", 200_000, 9000, true)
+	cool.CapacityPct = 10
+	chosen, err := SelectBids("highest_sla", []Bid{hot, cool}, 8000, big.NewInt(1_000_000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if winnerOf(chosen) != "http://cool" {
+		t.Fatalf("winner = %s", winnerOf(chosen))
+	}
+}
+
 func bid(url string, units int64, bps uint64, known bool) Bid {
 	amount := big.NewInt(units)
 	return Bid{URL: url, units: amount, AmountUnits: amount.String(), ReliabilityBps: bps, ReputationKnown: known}

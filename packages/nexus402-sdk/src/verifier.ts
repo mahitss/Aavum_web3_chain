@@ -49,6 +49,25 @@ type ReceiptBundle = {
   };
 };
 
+export async function verifyDisputeBundle(packetJson: string): Promise<{ valid: boolean; digest: string; errors: string[] }> {
+  const errors: string[] = [];
+  let packet: { bundle?: Record<string, unknown>; canonical?: string; bundleDigest?: string };
+  try {
+    packet = JSON.parse(packetJson) as { bundle?: Record<string, unknown>; canonical?: string; bundleDigest?: string };
+  } catch {
+    return { valid: false, digest: '', errors: ['dispute packet is not JSON'] };
+  }
+  if (!packet.bundle || typeof packet.bundle !== 'object') {
+    return { valid: false, digest: '', errors: ['dispute bundle is missing'] };
+  }
+  const canonical = canonicalJSON(packet.bundle);
+  const digest = await sha256Hex(canonical);
+  const embedded = (packet.bundleDigest || '').replace(/^0x/, '').toLowerCase();
+  if (embedded === '' || embedded !== digest) errors.push('bundle digest does not match the recomputed JCS form');
+  if (typeof packet.canonical === 'string' && packet.canonical !== canonical) errors.push('embedded canonical string does not match the recomputed JCS form');
+  return { valid: errors.length === 0, digest, errors };
+}
+
 export async function verifyReceiptOffline(receiptJson: string, options: VerifyOptions = {}): Promise<VerifyReport> {
   const errors: string[] = [];
   let bundle: ReceiptBundle;

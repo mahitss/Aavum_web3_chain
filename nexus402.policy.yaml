@@ -9,6 +9,9 @@ defaults:
   requireErc8004Passport: false
   # Quotes strictly above this human tUSD8 amount attach an evaluator.
   requireEvaluatorAboveTusd8: 1.00
+  # Quotes strictly above this amount pause for an operator instead of locking tUSD8.
+  requireApprovalAboveTusd8: 1.00
+  approvalTtlSeconds: 300
 
 serviceRules:
   web_brief:

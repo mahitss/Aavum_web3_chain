@@ -32,6 +32,9 @@ func (s *Server) handleMetrics(c *gin.Context) {
 	if s.tenants != nil {
 		body += s.tenants.MetricLines()
 	}
+	if s.circuits != nil {
+		body += s.circuits.MetricLines()
+	}
 	c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(body))
 }
 

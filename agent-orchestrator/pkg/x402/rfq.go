@@ -38,6 +38,8 @@ type Bid struct {
 	PassportID      uint64 `json:"passportId"`
 	Worker          string `json:"worker"`
 	Winner          bool   `json:"winner"`
+	CapacityPct     int    `json:"capacityPct,omitempty"`
+	QueueDepth      int    `json:"queueDepth,omitempty"`
 	Error           string `json:"error,omitempty"`
 	units           *big.Int
 }
@@ -105,8 +107,8 @@ func lowestPrice(candidates []Bid, minBps uint64) (Bid, error) {
 		if cmp != 0 {
 			return cmp < 0
 		}
-		if eligible[i].ReliabilityBps != eligible[j].ReliabilityBps {
-			return eligible[i].ReliabilityBps > eligible[j].ReliabilityBps
+		if scoredBps(eligible[i]) != scoredBps(eligible[j]) {
+			return scoredBps(eligible[i]) > scoredBps(eligible[j])
 		}
 		return eligible[i].URL < eligible[j].URL
 	})
@@ -119,8 +121,8 @@ func highestSLA(candidates []Bid, maxAmount *big.Int) (Bid, error) {
 		return Bid{}, fmt.Errorf("no quote is within the per-task cap")
 	}
 	sort.Slice(eligible, func(i, j int) bool {
-		if eligible[i].ReliabilityBps != eligible[j].ReliabilityBps {
-			return eligible[i].ReliabilityBps > eligible[j].ReliabilityBps
+		if scoredBps(eligible[i]) != scoredBps(eligible[j]) {
+			return scoredBps(eligible[i]) > scoredBps(eligible[j])
 		}
 		cmp := eligible[i].units.Cmp(eligible[j].units)
 		if cmp != 0 {
@@ -160,7 +162,7 @@ func balanced(candidates []Bid, maxAmount *big.Int) (Bid, error) {
 }
 
 func score(bid Bid, span *big.Int, maxUnits *big.Int) float64 {
-	reliability := float64(bid.ReliabilityBps) / 10_000
+	reliability := float64(scoredBps(bid)) / 10_000
 	savings := 1.0
 	if span.Sign() > 0 {
 		gap := new(big.Int).Sub(maxUnits, bid.units)
@@ -212,6 +214,8 @@ func probeOne(ctx context.Context, target QuoteTarget, service string, prompt st
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, response.Body)
+	bid.CapacityPct = headerInt(response.Header.Get("X-Nexus402-Capacity-Pct"))
+	bid.QueueDepth = headerInt(response.Header.Get("X-Nexus402-Queue-Depth"))
 	if response.StatusCode != http.StatusPaymentRequired {
 		bid.Error = fmt.Sprintf("HTTP %d", response.StatusCode)
 		return bid
@@ -231,6 +235,28 @@ func probeOne(ctx context.Context, target QuoteTarget, service string, prompt st
 		bid.Worker = challenge.Receiver.Hex()
 	}
 	return bid
+}
+
+func scoredBps(bid Bid) uint64 {
+	if bid.CapacityPct > 80 {
+		return bid.ReliabilityBps * 4 / 5
+	}
+	return bid.ReliabilityBps
+}
+
+func headerInt(value string) int {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	n := 0
+	for _, ch := range value {
+		if ch < '0' || ch > '9' {
+			return 0
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n
 }
 
 func quotedScheme(encoded string) string {

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { explorerTx } from '@/config/chains';
 import { API_URL, WORKER_URL } from '@/lib/contracts';
 import { tusd } from '@/lib/format';
+import { WorkflowRunner } from '@/components/playground/WorkflowRunner';
 
 const FALLBACK_SERVICES = ['web_brief', 'ai_synthesis', 'chain_audit', 'deep_due_diligence'];
 const SCHEMES = ['exact', 'upto', 'batch-settlement', 'auth-capture'] as const;
@@ -42,6 +43,7 @@ export function ProtocolPlayground({ jobs, services }: { jobs: PlaygroundJob[]; 
   const [streamSettlement, setStreamSettlement] = useState<{ actual?: string; refund?: string; explorer?: string } | null>(null);
   const [estimate, setEstimate] = useState<PreflightEstimate | null>(null);
   const [estimateNote, setEstimateNote] = useState('Reading the worker quote.');
+  const [mode, setMode] = useState<'request' | 'dag'>('request');
 
   const job = useMemo(() => jobs.find((item) => item.id === activeId) || null, [jobs, activeId]);
 
@@ -128,8 +130,14 @@ export function ProtocolPlayground({ jobs, services }: { jobs: PlaygroundJob[]; 
     <section className="panel space-y-3 rounded-2xl p-5" aria-label="Interactive x402 Playground">
       <div>
         <p className="text-xs uppercase tracking-[0.16em] text-slate-500">Interactive x402 Playground</p>
-        <h2 className="text-lg font-medium">Compose a live request</h2>
+        <h2 className="text-lg font-medium">{mode === 'dag' ? 'Multi-Agent DAG' : 'Compose a live request'}</h2>
       </div>
+      <div className="flex gap-2">
+        <button type="button" onClick={() => setMode('request')} className="rounded-lg border border-line px-3 py-1 text-sm">Single request</button>
+        <button type="button" onClick={() => setMode('dag')} className="rounded-lg border border-line px-3 py-1 text-sm">Multi-Agent DAG</button>
+      </div>
+      {mode === 'dag' ? <WorkflowRunner /> : null}
+      {mode === 'request' ? (<>
       <label className="block text-sm">
         Service
         <select value={service} onChange={(event) => setService(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-black/30 px-3 py-2 text-sm">
@@ -248,6 +256,7 @@ export function ProtocolPlayground({ jobs, services }: { jobs: PlaygroundJob[]; 
         {rfqLinks.lock ? <a className="block text-cyan underline-offset-2 hover:underline" href={rfqLinks.lock} target="_blank" rel="noreferrer">RFQ lock transaction</a> : null}
         {rfqLinks.claim ? <a className="block text-cyan underline-offset-2 hover:underline" href={rfqLinks.claim} target="_blank" rel="noreferrer">RFQ settlement transaction</a> : null}
       </div>
+      </>) : null}
     </section>
   );
 }

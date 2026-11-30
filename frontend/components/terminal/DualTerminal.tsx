@@ -169,7 +169,7 @@ export function DualTerminal({
           </table>
         </div>
       </section>
-      {selected ? <ReceiptModal taskId={selected.taskId} txHash={selected.txHash} onClose={() => setSelected(null)} /> : null}
+      {selected ? <ReceiptModal taskId={selected.taskId} txHash={selected.txHash} status={selected.status} onClose={() => setSelected(null)} /> : null}
     </div>
   );
 }

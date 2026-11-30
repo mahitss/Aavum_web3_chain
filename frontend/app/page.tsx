@@ -9,6 +9,8 @@ import { aevumTestnet, explorerPassport, explorerTx } from '@/config/chains';
 import { MeshBoundary } from '@/components/3d/MeshBoundary';
 import { EmergencyPanic } from '@/components/controls/EmergencyPanic';
 import { FleetPanel } from '@/components/controls/FleetPanel';
+import { SchedulesPanel } from '@/components/controls/SchedulesPanel';
+import { ApprovalInbox } from '@/components/controls/ApprovalInbox';
 import { LedgerIntegrity, OperatorHeader, PolicySimulator } from '@/components/controls/PolicySimulator';
 import { SessionDelegator } from '@/components/controls/SessionDelegator';
 import { OrgVaultPanel } from '@/components/controls/OrgVaultPanel';
@@ -75,6 +77,15 @@ type OrchestratorJob = {
 };
 
 type CatalogService = { name: string; price: string; priceUnits?: string; timeoutBlocks?: number };
+type WorkerCircuit = {
+  worker: string;
+  state: string;
+  failureRate?: number;
+  queueDepth?: number;
+  capacityPct?: number;
+  cooldownRemaining?: string;
+};
+
 type CatalogWorker = {
   url?: string;
   worker?: string;
@@ -427,6 +438,8 @@ export default function HomePage() {
           <PolicySimulator />
           <LedgerIntegrity />
           <FleetPanel />
+          <SchedulesPanel />
+          <ApprovalInbox />
           {isConnected ? (
             <SessionDelegator agentKey={agentKey} onAgentKey={setAgentKey} onSession={(hash) => remember('Session Grant', hash)} />
           ) : (
@@ -647,6 +660,24 @@ function BatchCompression({ job }: { job: OrchestratorJob | null }) {
 }
 
 function ReputationBoard({ workers, canToggle, enabled, onToggle }: { workers: CatalogWorker[]; canToggle: boolean; enabled: boolean; onToggle: () => void }) {
+  const [circuits, setCircuits] = useState<WorkerCircuit[] | null>(null);
+  const [circuitNote, setCircuitNote] = useState('Circuit state unavailable');
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${API_URL}/api/workers/health`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('health unavailable');
+        const body = (await response.json()) as { workers?: WorkerCircuit[] };
+        setCircuits(Array.isArray(body.workers) ? body.workers : []);
+        setCircuitNote(body.workers && body.workers.length ? '' : 'No circuit observations yet');
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setCircuits(null);
+        setCircuitNote('Circuit state unavailable');
+      });
+    return () => controller.abort();
+  }, []);
   return (
     <section className="panel rounded-2xl p-5">
       <div className="flex items-center justify-between gap-3">
@@ -656,17 +687,27 @@ function ReputationBoard({ workers, canToggle, enabled, onToggle }: { workers: C
           <input type="checkbox" checked={enabled} disabled={!canToggle} onChange={onToggle} />
         </label>
       </div>
+      {circuitNote ? <p className="mt-2 text-xs text-slate-400">{circuitNote}</p> : null}
       {workers.length === 0 ? (
         <p className="mt-2 text-sm text-slate-400">No workers discovered yet.</p>
       ) : (
         <ul className="mt-3 space-y-2 text-sm">
-          {workers.map((worker) => (
+          {workers.map((worker) => {
+            const circuit = circuits?.find((item) => item.worker === worker.url || item.worker === worker.worker);
+            return (
             <li key={worker.url || worker.worker} className="rounded-lg border border-line px-3 py-2">
               <div className="flex items-center justify-between gap-3">
                 <span className="font-mono text-xs">{worker.worker ? shortHash(worker.worker) : worker.url}</span>
                 <span className="rounded-full border border-emerald/50 px-2 py-1 text-xs text-emerald">
                   {worker.reputationKnown ? `${((worker.reliabilityBps || 0) / 100).toFixed(2)}% SLA` : 'unrated'}
                 </span>
+              </div>
+              <div className="mt-2 flex items-center justify-between gap-3 text-xs">
+                <span className="rounded-full border border-line px-2 py-1">{circuit?.state || 'not observed'}</span>
+                <span className="text-slate-400">queue {circuit?.queueDepth ?? '—'}</span>
+              </div>
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-black/40" aria-label="Queue depth">
+                <div className="h-full bg-cyan" style={{ width: `${Math.min(100, Math.max(0, circuit?.capacityPct || 0))}%` }} />
               </div>
               <p className="mt-1 text-xs text-slate-400">
                 completed {worker.tasksCompleted || 0} · refunded {worker.tasksRefunded || 0} · volume {tusd(worker.totalVolumeSettled)} tUSD8
@@ -681,7 +722,8 @@ function ReputationBoard({ workers, canToggle, enabled, onToggle }: { workers: C
                 <p className="mt-1 text-xs text-slate-500">ERC-8004 passport not issued</p>
               )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </section>

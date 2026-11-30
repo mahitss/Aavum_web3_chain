@@ -39,7 +39,7 @@ func (s *Server) handleRFQ(c *gin.Context) {
 	s.refreshWorkerFacts(ctx)
 	targets := make([]x402.QuoteTarget, 0)
 	for _, worker := range s.directory.List() {
-		if !worker.Healthy || !offersService(worker, body.Service) {
+		if !worker.Healthy || !offersService(worker, body.Service) || !s.workerAllowed(worker.URL) {
 			continue
 		}
 		targets = append(targets, x402.QuoteTarget{
@@ -51,6 +51,10 @@ func (s *Server) handleRFQ(c *gin.Context) {
 		})
 	}
 	bids := x402.ProbeWorkers(ctx, targets, body.Service, body.Prompt)
+	for _, bid := range bids {
+		failed := bid.Error != ""
+		s.noteProbe(bid.URL, failed, bid.QueueDepth, bid.CapacityPct)
+	}
 	chosen, err := x402.SelectBids(body.Strategy, bids, uint64(envPositive("MIN_RELIABILITY_BPS", 8000)), s.perTaskCap)
 	if err != nil {
 		c.JSON(http.StatusConflict, gin.H{"strategy": body.Strategy, "bids": chosen, "error": err.Error()})

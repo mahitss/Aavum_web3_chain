@@ -1,5 +1,5 @@
 export { TUSD8_ADDRESS, createNexusClient, echoPaymentExtensions, entitlementMessage } from './client.js';
-export { verifyReceiptOffline } from './verifier.js';
+export { verifyDisputeBundle, verifyReceiptOffline } from './verifier.js';
 export type { VerifyOptions, VerifyReport } from './verifier.js';
 export type { EntitlementResult, Fetch402Result, NexusClient, NexusClientConfig, PaymentChallenge } from './client.js';
 export {

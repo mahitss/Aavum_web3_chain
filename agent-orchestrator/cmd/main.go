@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -23,17 +24,22 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/nexus402/agent-orchestrator/pkg/aevum"
 	"github.com/nexus402/agent-orchestrator/pkg/anomaly"
+	"github.com/nexus402/agent-orchestrator/pkg/approvals"
 	"github.com/nexus402/agent-orchestrator/pkg/audit"
+	"github.com/nexus402/agent-orchestrator/pkg/circuit"
 	"github.com/nexus402/agent-orchestrator/pkg/discovery"
+	"github.com/nexus402/agent-orchestrator/pkg/disputes"
 	"github.com/nexus402/agent-orchestrator/pkg/keys"
 	"github.com/nexus402/agent-orchestrator/pkg/policy"
 	"github.com/nexus402/agent-orchestrator/pkg/reconcile"
 	"github.com/nexus402/agent-orchestrator/pkg/sandbox"
+	"github.com/nexus402/agent-orchestrator/pkg/scheduler"
 	"github.com/nexus402/agent-orchestrator/pkg/store"
 	"github.com/nexus402/agent-orchestrator/pkg/tenants"
 	"github.com/nexus402/agent-orchestrator/pkg/tracing"
 	"github.com/nexus402/agent-orchestrator/pkg/types"
 	"github.com/nexus402/agent-orchestrator/pkg/webhooks"
+	"github.com/nexus402/agent-orchestrator/pkg/workflows"
 	"github.com/nexus402/agent-orchestrator/pkg/x402"
 )
 
@@ -73,6 +79,13 @@ type Server struct {
 	reconcileStub   []reconcile.ChainEvent
 	tenants         *tenants.Manager
 	lastSnapshot    string
+	circuits        *circuit.Breaker
+	workflows       map[string]workflows.Run
+	workflowMu      sync.RWMutex
+	scheduler       *scheduler.Runner
+	approvals       *approvals.Queue
+	disputeCases    map[string]disputes.Document
+	disputeMu       sync.Mutex
 }
 
 func main() {
@@ -161,6 +174,59 @@ func main() {
 		}
 	}
 	seedFleet(server.tenants)
+	server.disputeCases = map[string]disputes.Document{}
+	server.approvals = approvals.New(server.persistApproval, server.onApproval)
+	if server.db != nil {
+		if rows, err := server.db.LoadApprovals(); err == nil {
+			for _, row := range rows {
+				var item approvals.Request
+				if json.Unmarshal([]byte(row), &item) == nil {
+					server.approvals.Restore(item)
+				}
+			}
+		}
+		if rows, err := server.db.LoadDisputes(); err == nil {
+			for _, row := range rows {
+				var doc disputes.Document
+				if json.Unmarshal([]byte(row), &doc) == nil && doc.Bundle.TaskID != "" {
+					server.disputeCases[doc.Bundle.TaskID] = doc
+				}
+			}
+		}
+	}
+	server.startApprovalSweep()
+	server.scheduler = scheduler.New(server.runSchedule, server.recordScheduleSkip)
+	server.scheduler.SetGate(server.scheduleGate)
+	server.scheduler.SetPersist(func(item scheduler.Schedule) {
+		if server.db == nil {
+			return
+		}
+		if raw, err := json.Marshal(item); err == nil {
+			_ = server.db.SaveSchedule(string(raw))
+		}
+	})
+	if server.db != nil {
+		if rows, err := server.db.LoadSchedules(); err == nil {
+			for _, row := range rows {
+				var item scheduler.Schedule
+				if json.Unmarshal([]byte(row), &item) == nil {
+					server.scheduler.Restore(item)
+				}
+			}
+		}
+	}
+	server.startScheduler()
+	server.circuits = circuit.New(60*time.Second, func(worker, from, to string) {
+		if server.auditLog == nil {
+			return
+		}
+		entry, err := server.auditLog.Append("circuit.transition", "orchestrator", worker, map[string]string{"from": from, "to": to})
+		if err == nil && server.db != nil {
+			if raw, marshalErr := json.Marshal(entry); marshalErr == nil {
+				_ = server.db.Put("audit", entry.ID, string(raw))
+			}
+		}
+	})
 
 	workerURLs := getEnv("WORKER_URLS", workerURL)
 	refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -210,6 +276,20 @@ func main() {
 	router.POST("/api/jobs", publicGate, server.handleCreateJob)
 	router.POST("/api/rfq/route", publicGate, server.handleRFQ)
 	router.POST("/api/estimate", server.handleEstimate)
+	router.POST("/api/workflows/run", publicGate, server.handleWorkflowRun)
+	router.GET("/api/workflows/:workflowId", server.handleWorkflowGet)
+	router.GET("/api/workers/health", server.handleWorkerHealth)
+	router.POST("/api/schedules", server.handleCreateSchedule)
+	router.GET("/api/schedules", server.handleListSchedules)
+	router.POST("/api/schedules/:id/pause", server.handlePauseSchedule)
+	router.POST("/api/schedules/:id/resume", server.handleResumeSchedule)
+	router.POST("/api/schedules/:id/trigger", server.handleTriggerSchedule)
+	router.GET("/api/accounting/export", server.handleAccountingExport)
+	router.GET("/api/approvals", server.handleListApprovals)
+	router.POST("/api/approvals/:id/approve", server.handleApprove)
+	router.POST("/api/approvals/:id/reject", server.handleRejectApproval)
+	router.GET("/api/disputes", server.handleListDisputes)
+	router.GET("/api/disputes/:taskId/evidence", server.handleDisputeEvidence)
 	router.POST("/api/admin/keys/rotate", server.handleRotateKey)
 	router.POST("/api/admin/tenants", server.handleCreateTenant)
 	router.GET("/api/admin/tenants", server.handleListTenants)
@@ -270,7 +350,12 @@ func (s *Server) workerRoutine(id int) {
 		s.releasePolicyHold(job)
 
 		s.jobsMu.Lock()
-		if err != nil {
+		if errors.Is(err, approvals.ErrHeld) {
+			job.Status = "AWAITING_APPROVAL"
+			job.Event = "APPROVAL_REQUIRED"
+			job.Error = ""
+			s.publishJob(job)
+		} else if err != nil {
 			s.markFailed(job, err)
 			log.Printf("[Worker-%d] Task %s failed: %v", id, job.ID, err)
 			s.publishJob(job)
@@ -732,6 +817,7 @@ func (s *Server) runVelocity() {
 
 func (s *Server) publishJob(job *types.TaskJob) {
 	s.saveJob(job)
+	s.recordDispute(job)
 	s.events.broadcast(job)
 	if s.webhooks != nil {
 		s.webhooks.Dispatch(job)

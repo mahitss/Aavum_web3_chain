@@ -31,6 +31,9 @@ var allowedEvents = map[string]bool{
 	"EVALUATOR_SLASHED":     true,
 	"LOW_GAS_RUNWAY":        true,
 	"LEDGER_DRIFT_DETECTED": true,
+	"APPROVAL_REQUIRED":     true,
+	"APPROVAL_GRANTED":      true,
+	"APPROVAL_REJECTED":     true,
 }
 
 var highSeverity = map[string]bool{
@@ -40,6 +43,7 @@ var highSeverity = map[string]bool{
 	"SESSION_KEY_ROTATED":   true,
 	"LOW_GAS_RUNWAY":        true,
 	"LEDGER_DRIFT_DETECTED": true,
+	"APPROVAL_REQUIRED":     true,
 }
 
 type Subscription struct {
